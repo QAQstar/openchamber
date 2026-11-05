@@ -4,6 +4,8 @@ import { useUIStore, type PendingDiffScope } from '@/stores/useUIStore';
 import { useCommitComparison } from '@/hooks/useCommitComparison';
 import { usePullRequestComparison } from '@/hooks/usePullRequestComparison';
 import { PullRequestComparisonSelector } from '@/components/views/git/PullRequestComparisonSelector';
+import { ChangeRequestDiffUnavailable } from '@/components/views/git/ChangeRequestDiffUnavailable';
+import { ChangeScopeSelector } from './ChangeScopeSelector';
 import { useGitComparison, type GitComparisonSource } from '@/hooks/useGitComparison';
 import { CommitComparisonSelector } from '@/components/views/git/CommitComparisonSelector';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
@@ -16,22 +18,24 @@ import { branchRefLabel } from '@/components/views/git/baseBranch';
 import { useGitStore, useGitStatus, useIsGitRepo, useGitLoadingStatus } from '@/stores/useGitStore';
 import { useGitBaseBranchStore } from '@/stores/useGitBaseBranchStore';
 import { useBranchComparisonBase } from '@/hooks/useBranchComparisonBase';
-import { useDiffToolbarFit } from '@/components/views/useDiffToolbarFit';
+import { useBranchPullRequestRequest } from '@/hooks/useBranchPullRequestRequest';
+import { DIFF_TOOLBAR_MENU_STEPS, useDiffToolbarFit } from '@/components/views/useDiffToolbarFit';
 import { branchPathRevisions, coerceDiffScope, isBranchScopeAvailable, isBranchScopeDefinitelyUnavailable, useRangeKeyedCache, useBoundedDirectoryRetry } from './branchDiffScope';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { cn } from '@/lib/utils';
 import { normalizePath } from '@/lib/pathNormalization';
-import type { GitStatus, GitSubmoduleState } from '@/lib/api/types';
+import type { GitPathDiffBatchEntry, GitStatus, GitSubmoduleState } from '@/lib/api/types';
 import { GitPathUnavailableError, type GitPathUnavailableReason } from '@/lib/api/git-path-diff';
 import { SubmoduleDiffSummary } from './SubmoduleDiffSummary';
 import {
     DropdownMenu,
     DropdownMenuContent,
-    DropdownMenuRadioGroup,
-    DropdownMenuRadioItem,
+    DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { statusToGitCode } from './turnSnapshotDiff';
 import { toast } from '@/components/ui';
 
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
@@ -41,30 +45,37 @@ import { DiffViewToggle } from '@/components/chat/message/DiffViewToggle';
 import type { DiffViewMode } from '@/components/chat/message/types';
 import { ReviewFlowDialog } from '@/components/session/ReviewFlowDialog';
 import { useReviewFlowStart } from '@/components/session/useReviewFlowStart';
-import { PierreDiffViewer, type ContextExpansionRequest, type DiffHunkActions } from './PierreDiffViewer';
+import { PierreDiffViewer, type ContextExpansionRequest, type DiffFindWordRequest, type DiffHunkActions, type PierreDiffViewerHandle } from './PierreDiffViewer';
 import { HunkActions, type HunkBusyState, type HunkDiffAction } from './git/HunkActions';
 import { describeChange } from './git/changeStatus';
 import {
     FileTreeChevron,
     FileTreeIndentGuides,
+    FileTreeRowEnd,
     FileTreeStatusLetter,
 } from './files/FileTreeRowParts';
 import {
     fileTreeRowPaddingLeft,
     fileTreeRowStateClassName,
 } from './files/fileTreeRow';
+import { useFileTreeDisclosure } from './files/useFileTreeDisclosure';
 import { useDeviceInfo } from '@/lib/device';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Icon } from "@/components/icon/Icon";
-import { WhitespaceToggleIcon } from './WhitespaceToggleIcon';
-import { getContextFileOpenFailureMessage, validateContextFileOpen } from '@/lib/contextFileOpenGuard';
-import { toAbsoluteFilePath } from '@/lib/path-utils';
+import { ToolbarButton, ToolbarTooltipButton } from '@/components/ui/action-toolbar';
+import { ReviewFileMark } from '@/components/review/ReviewFileMark';
+import { ReviewSubmitButton } from '@/components/review/ReviewSubmitButton';
+import { ChangeRequestReviewContext, useComparisonReview } from '@/components/review/useChangeRequestReview';
+import { toastContextFileOpenFailure, validateContextFileOpen } from '@/lib/contextFileOpenGuard';
+import { StatusImage } from '@/components/ui/status-image';
+import { findRepoFile, isAbsoluteFilePath, toAbsoluteFilePath } from '@/lib/path-utils';
+import { findFileRepository } from '@/lib/nestedRepositories';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { findDiffScrollAnchor, getRestoredDiffScrollTop, type DiffScrollAnchor } from './diffScrollAnchor';
 import { isRightToLeft, useI18n } from '@/lib/i18n';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog';
 import { changeRequestCopy } from '@/lib/source-control/changeRequestCopy';
-import type { SourceControlProvider } from '@/lib/api/types';
+import { useChangeRequestTerm } from '@/lib/source-control/providers/registry';
 import { buildDiffTreeRows } from './diffFileTree';
 import { fileDiffFromPatch, isBinaryPatch, extractHunkPatch, haveMatchingPatchVersions, getPatchHunkAnchors } from '@/lib/diff/patchFileDiff';
 import { isVSCodeRuntime } from '@/lib/desktop';
@@ -73,11 +84,19 @@ import type { WalkthroughTarget } from '@/lib/walkthrough/types';
 import { useWalkthroughStore } from '@/stores/useWalkthroughStore';
 import { usePullRequestSelectionStore } from '@/stores/usePullRequestSelectionStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useSessionMessages } from '@/sync/sync-context';
-import { opencodeClient } from '@/lib/opencode/client';
+import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useLastTurnDiff } from './useLastTurnDiff';
 import { getFirstChangedModifiedLineFromPatch } from './diffPatchUtils';
 import { parseDiffFromFile, type FileDiffMetadata } from '@pierre/diffs';
 import { useRepositoryBinding } from '@/lib/source-control/repository-binding';
+import type { DiffFindMatch } from '@/lib/diff/diffFind';
+import { DiffFindBar } from './diffFind/DiffFindBar';
+import { resolveFindDiff, useDiffFind, type DiffFindLayout, type DiffFindNestedSources, type DiffFindSource } from './diffFind/useDiffFind';
+import { useDiffFindSurface } from './diffFind/useDiffFindSurface';
+import { useKeybinds } from '@/hooks/useKeybind';
+import { createFindDiffBatchReader } from './diffFind/findDiffBatch';
+import { diffCommentOriginFromSource, type DiffCommentOrigin } from '@/lib/diffCommentOrigin';
+import { useWholeFileComment, WholeFileCommentButton } from '@/components/comments';
 
 // Minimum width for side-by-side diff view (px)
 const SIDE_BY_SIDE_MIN_WIDTH = 1100;
@@ -119,15 +138,6 @@ type DiffLoadFailure =
     | { kind: 'unavailable'; reason: GitPathUnavailableReason };
 type DiffScope = 'all' | PendingDiffScope;
 
-type TurnSnapshotDiff = {
-    file?: string;
-    status?: string;
-    before?: string;
-    after?: string;
-    patch?: string;
-    additions?: number;
-    deletions?: number;
-};
 
 type ComparisonDiffResult =
     | { status: 'loading' }
@@ -142,7 +152,7 @@ const BRANCH_METADATA_MAX_ATTEMPTS = 3;
 const BinaryDiffPlaceholder = React.memo(() => {
     const { t } = useI18n();
     return (
-        <div className="rounded-lg border border-border/60 bg-background px-3 py-2">
+        <div className="rounded-lg border border-edge bg-background px-3 py-2">
             <div className="typography-meta text-muted-foreground">{t('diffView.binary.unavailable')}</div>
         </div>
     );
@@ -189,12 +199,6 @@ const getFirstChangedModifiedLine = (original: string, modified: string): number
     return 1;
 };
 
-const statusToGitCode = (status?: string): string => {
-    if (status === 'added') return 'A';
-    if (status === 'deleted') return 'D';
-    return 'M';
-};
-
 const createTextDiffDataFromPatch = (filePath: string, patch: string, contextMode: DiffContextMode): DiffData => {
     if (isBinaryPatch(patch)) {
         return { original: '', modified: '', isBinary: true, patch, contextMode };
@@ -208,6 +212,48 @@ const createTextDiffDataFromPatch = (filePath: string, patch: string, contextMod
         contextMode,
     };
 };
+
+/**
+ * Searchable metadata for a file from either a patch-backed diff (its
+ * `fileDiff` is already parsed) or a turn payload's full contents (parsed here).
+ * Binary and submodule entries have no lines to search and resolve to null.
+ */
+const diffDataToFileDiff = (
+    filePath: string,
+    data: { original: string; modified: string; isBinary?: boolean; submodule?: GitSubmoduleState | null; fileDiff?: FileDiffMetadata },
+): FileDiffMetadata | null => {
+    // A submodule entry renders as a summary, not as lines, whatever it parsed to.
+    if (data.isBinary || data.submodule) return null;
+    if (data.fileDiff) return data.fileDiff;
+    if (!data.original && !data.modified) return null;
+    return parseDiffFromFile({ name: filePath, contents: data.original }, { name: filePath, contents: data.modified });
+};
+
+// Identity of a diff payload for find revisions: a new read hands back a new
+// object, so its id moves while an unchanged payload keeps its own.
+const findPayloadIds = new WeakMap<ComparisonDiffResult | DiffData, number>();
+let nextFindPayloadId = 0;
+const findPayloadRevision = (payload: ComparisonDiffResult | DiffData | undefined): string => {
+    if (!payload) return 'absent';
+    let id = findPayloadIds.get(payload);
+    if (id === undefined) {
+        nextFindPayloadId += 1;
+        id = nextFindPayloadId;
+        findPayloadIds.set(payload, id);
+    }
+    return String(id);
+};
+
+/** A find jump into a file: its entry renders it even past the large-diff gate. */
+interface DiffFindReveal {
+    /** The match's source key: a file path, or a nested repository row plus the nested path. */
+    key: string;
+    nonce: number;
+}
+
+/** Whether the entry for `rowPath` holds the find source `key`. */
+const isFindRevealFor = (rowPath: string, key: string): boolean =>
+    key === rowPath || (rowPath.endsWith('/') && key.startsWith(rowPath));
 
 const formatDiffTotals = (
     insertions?: number,
@@ -230,115 +276,6 @@ const formatDiffTotals = (
         </span>
     );
 };
-
-interface ChangeScopeSelectorProps {
-    scope: PendingDiffScope;
-    workingCount: number;
-    stagedCount: number;
-    turnCount: number;
-    branchCount: number | null;
-    commitCount: number | null;
-    prCount: number | null;
-    showCommitOption: boolean;
-    showBranchOption: boolean;
-    /** The host of the project's change requests, for the pull/merge request wording. */
-    changeRequestProvider?: SourceControlProvider | null;
-    onScopeChange?: (scope: PendingDiffScope) => void;
-}
-
-const ChangeScopeSelector = React.memo<ChangeScopeSelectorProps>(({
-    scope,
-    workingCount,
-    stagedCount,
-    turnCount,
-    branchCount,
-    commitCount,
-    prCount,
-    showCommitOption,
-    showBranchOption,
-    changeRequestProvider,
-    onScopeChange,
-}) => {
-    const { t } = useI18n();
-    const [open, setOpen] = React.useState(false);
-    const currentCount = scope === 'pr' ? (prCount ?? 0) : scope === 'staged' ? stagedCount : scope === 'turn' ? turnCount : scope === 'branch' ? (branchCount ?? 0) : scope === 'commit' ? (commitCount ?? 0) : workingCount;
-    const currentLabel = scope === 'pr' ? t(changeRequestCopy('session.githubIntegration.tabs.pullRequests', changeRequestProvider)) : scope === 'staged'
-        ? t('diffView.scope.staged')
-        : scope === 'turn'
-            ? t('diffView.scope.lastTurn')
-            : scope === 'branch'
-                ? t('diffView.scope.branch')
-                : scope === 'commit' ? t('commitComparison.mode') : t('diffView.scope.changed');
-
-    return (
-        <DropdownMenu open={open} onOpenChange={setOpen}>
-            <DropdownMenuTrigger asChild>
-                <button
-                    type="button"
-                    className="flex h-7 flex-shrink-0 items-center gap-1.5 rounded-md px-2 typography-ui-label font-semibold text-foreground outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
-                    aria-label={t('diffView.scope.selectorAria')}
-                >
-                    <span className="whitespace-nowrap">
-                        {currentLabel}<span className="diff-toolbar__scope-count">: {currentCount}</span>
-                    </span>
-                    <Icon name="arrow-down-s" className="size-4 flex-shrink-0 opacity-60" />
-                </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-40">
-                <DropdownMenuRadioGroup
-                    value={scope}
-                    onValueChange={(value) => {
-                        if (value === 'working' || value === 'staged' || value === 'turn' || value === 'branch' || value === 'commit' || value === 'pr') {
-                            onScopeChange?.(value);
-                            setOpen(false);
-                        }
-                    }}
-                >
-                    <DropdownMenuRadioItem value="working">
-                        <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                            <span>{t('diffView.scope.changed')}</span>
-                            <span className="typography-meta text-muted-foreground">{workingCount}</span>
-                        </span>
-                    </DropdownMenuRadioItem>
-                    <DropdownMenuRadioItem value="staged">
-                        <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                            <span>{t('diffView.scope.staged')}</span>
-                            <span className="typography-meta text-muted-foreground">{stagedCount}</span>
-                        </span>
-                    </DropdownMenuRadioItem>
-                    <DropdownMenuRadioItem value="turn">
-                        <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                            <span>{t('diffView.scope.lastTurn')}</span>
-                            <span className="typography-meta text-muted-foreground">{turnCount}</span>
-                        </span>
-                    </DropdownMenuRadioItem>
-                    {showBranchOption ? (
-                        <DropdownMenuRadioItem value="branch">
-                            <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                                <span>{t('diffView.scope.branch')}</span>
-                                <span className="typography-meta text-muted-foreground">{branchCount ?? '…'}</span>
-                            </span>
-                        </DropdownMenuRadioItem>
-                    ) : null}
-                    {showCommitOption && (
-                        <DropdownMenuRadioItem value="commit">
-                            <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                                <span>{t('commitComparison.mode')}</span>
-                                <span className="typography-meta text-muted-foreground">{commitCount ?? '…'}</span>
-                            </span>
-                        </DropdownMenuRadioItem>
-                    )}
-                    {showCommitOption && <DropdownMenuRadioItem value="pr">
-                        <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                            <span>{t(changeRequestCopy('session.githubIntegration.tabs.pullRequests', changeRequestProvider))}</span>
-                            <span className="typography-meta text-muted-foreground">{prCount ?? '…'}</span>
-                        </span>
-                    </DropdownMenuRadioItem>}
-                </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-        </DropdownMenu>
-    );
-});
 
 interface FileListProps {
     changedFiles: FileEntry[];
@@ -426,39 +363,43 @@ const FileTree = React.memo<FileListProps>(({
         });
     }, [selectedFile]);
 
-    const toggleDirectory = React.useCallback((path: string) => {
-        setCollapsedDirectories((previous) => {
+    const listRef = React.useRef<HTMLUListElement>(null);
+    const toggleWithMotion = useFileTreeDisclosure(listRef);
+    const toggleDirectory = React.useCallback((path: string, expanded: boolean) => {
+        toggleWithMotion(path, expanded, () => setCollapsedDirectories((previous) => {
             const next = new Set(previous);
             if (!next.delete(path)) {
                 next.add(path);
             }
             return next;
-        });
-    }, []);
+        }));
+    }, [toggleWithMotion]);
 
     return (
         <ScrollableOverlay outerClassName="flex-1 min-h-0" className="px-1.5 py-1.5">
-            <ul className="flex flex-col">
+            {/* As wide as its widest row; a long name scrolls sideways. */}
+            <ul ref={listRef} className="relative flex w-max min-w-full flex-col">
                 {rows.map((row) => {
                     const paddingLeft = fileTreeRowPaddingLeft(row.depth);
 
                     if (row.kind === 'directory') {
                         return (
-                            <li key={row.key} className="relative">
+                            <li key={row.key} className="relative" data-tree-disclosure-path={row.path}>
                                 <FileTreeIndentGuides depth={row.depth} />
                                 <button
                                     type="button"
-                                    onClick={() => toggleDirectory(row.path)}
+                                    onClick={() => toggleDirectory(row.path, row.expanded)}
                                     aria-expanded={row.expanded}
                                     aria-label={row.expanded
                                         ? t('diffView.fileTree.collapseDirectoryAria', { path: row.path })
                                         : t('diffView.fileTree.expandDirectoryAria', { path: row.path })}
-                                    className="flex w-full items-center gap-1 rounded-md py-1 pe-2 text-start text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
+                                    className="oc-file-tree-row flex w-full items-center gap-1 rounded-md py-1 text-start text-muted-foreground hover:bg-interactive-hover hover:text-foreground hover:[--oc-file-tree-row-fill:var(--interactive-hover)]"
                                     style={{ paddingInlineStart: paddingLeft }}
                                     title={row.path}
                                 >
                                     <FileTreeChevron expanded={row.expanded} />
-                                    <span className="min-w-0 flex-1 truncate typography-meta">{row.label}</span>
+                                    <span className="oc-file-tree-row-name typography-meta">{row.label}</span>
+                                    <FileTreeRowEnd className="pe-2" />
                                 </button>
                             </li>
                         );
@@ -467,26 +408,29 @@ const FileTree = React.memo<FileListProps>(({
                     const descriptor = describeChange(row.file);
                     const isActive = selectedFile === row.file.path;
                     return (
-                        <li key={row.key} className="relative">
+                        <li key={row.key} className="relative" data-tree-disclosure-path={row.file.path}>
                             <FileTreeIndentGuides depth={row.depth} />
                             <button
                                 type="button"
                                 onClick={() => onSelectFile(row.file.path)}
                                 aria-current={isActive ? 'true' : undefined}
                                 className={cn(
-                                    'flex w-full items-center gap-1.5 rounded-md py-1 pe-2 text-start transition-colors',
+                                    'oc-file-tree-row flex w-full items-center gap-1.5 rounded-md py-1 text-start',
                                     fileTreeRowStateClassName(isActive)
                                 )}
                                 style={{ paddingInlineStart: paddingLeft }}
                                 title={row.file.path}
                             >
                                 <FileTypeIcon filePath={row.file.path} className="ms-0.5 size-3.5 flex-shrink-0" />
-                                <span className="min-w-0 flex-1 truncate typography-meta">{row.name}</span>
-                                <FileTreeStatusLetter
-                                    code={descriptor.code}
-                                    color={descriptor.color}
-                                    label={t(descriptor.descriptionKey)}
-                                />
+                                <span className="oc-file-tree-row-name typography-meta">{row.name}</span>
+                                <FileTreeRowEnd className="pe-2">
+                                    <ReviewFileMark path={row.file.path} />
+                                    <FileTreeStatusLetter
+                                        code={descriptor.code}
+                                        color={descriptor.color}
+                                        label={t(descriptor.descriptionKey)}
+                                    />
+                                </FileTreeRowEnd>
                             </button>
                         </li>
                     );
@@ -526,11 +470,14 @@ const InlineImageDiffViewer = React.memo<InlineImageDiffViewerProps>(({
                 {hasOriginal && (
                     <div className={imageContainerClass}>
                         <span className="typography-meta text-muted-foreground font-medium">{t('diffView.image.original')}</span>
-                        <img
+                        <StatusImage
                             src={diff.original}
                             alt={t('diffView.image.originalAlt', { path: filePath })}
-                            className={renderSideBySide ? "max-w-full max-h-[70vh] object-contain" : "max-w-full object-contain"}
-                            style={{ imageRendering: 'auto' }}
+                            variant="large"
+                            // Room for the loading and failed states before the image has a size.
+                            className="flex min-h-40 min-w-40 max-w-full items-center justify-center"
+                            imgClassName={renderSideBySide ? "max-w-full max-h-[70vh] object-contain" : "max-w-full object-contain"}
+                            imgStyle={{ imageRendering: 'auto' }}
                         />
                     </div>
                 )}
@@ -539,11 +486,14 @@ const InlineImageDiffViewer = React.memo<InlineImageDiffViewerProps>(({
                         <span className="typography-meta text-muted-foreground font-medium">
                             {hasOriginal ? t('diffView.image.modified') : t('diffView.image.new')}
                         </span>
-                        <img
+                        <StatusImage
                             src={diff.modified}
                             alt={t('diffView.image.modifiedAlt', { path: filePath })}
-                            className={renderSideBySide ? "max-w-full max-h-[70vh] object-contain" : "max-w-full object-contain"}
-                            style={{ imageRendering: 'auto' }}
+                            variant="large"
+                            // Room for the loading and failed states before the image has a size.
+                            className="flex min-h-40 min-w-40 max-w-full items-center justify-center"
+                            imgClassName={renderSideBySide ? "max-w-full max-h-[70vh] object-contain" : "max-w-full object-contain"}
+                            imgStyle={{ imageRendering: 'auto' }}
                         />
                     </div>
                 )}
@@ -555,6 +505,8 @@ const InlineImageDiffViewer = React.memo<InlineImageDiffViewerProps>(({
 interface InlineDiffViewerProps {
   filePath: string;
   diff: DiffData;
+  /** The diff this is, for comments; absent for uncommitted changes. */
+  commentOrigin?: DiffCommentOrigin;
   staged: boolean;
   renderSideBySide: boolean;
   wrapLines: boolean;
@@ -563,11 +515,16 @@ interface InlineDiffViewerProps {
   onExpandContextRequest?: (request: ContextExpansionRequest) => void;
   pendingContextExpansion?: ContextExpansionRequest | null;
   contextLoading?: boolean;
+  /** Find-in-diff handle for this file's rendered diff. */
+  viewerRef?: React.Ref<PierreDiffViewerHandle>;
+  /** Reports a primary-modifier word click so the owner can open find on it. */
+  onFindWordRequest?: (request: DiffFindWordRequest) => void;
 }
 
 const InlineDiffViewer = React.memo<InlineDiffViewerProps>(({
   filePath,
   diff,
+  commentOrigin,
   staged,
   renderSideBySide,
   wrapLines,
@@ -576,6 +533,8 @@ const InlineDiffViewer = React.memo<InlineDiffViewerProps>(({
   onExpandContextRequest,
   pendingContextExpansion,
   contextLoading,
+  viewerRef,
+  onFindWordRequest,
 }) => {
   const language = React.useMemo(
     () => getLanguageFromExtension(filePath) || 'text',
@@ -603,11 +562,13 @@ const InlineDiffViewer = React.memo<InlineDiffViewerProps>(({
   return (
     <div className="w-full" style={{ contain: 'layout' }}>
       <PierreDiffViewer
+        ref={viewerRef}
         original={diff.original}
         modified={diff.modified}
         fileDiff={diff.fileDiff}
         language={language}
         fileName={filePath}
+        commentOrigin={commentOrigin}
         renderSideBySide={renderSideBySide}
         wrapLines={wrapLines}
         hideWhitespace={hideWhitespace}
@@ -616,9 +577,333 @@ const InlineDiffViewer = React.memo<InlineDiffViewerProps>(({
         onExpandContextRequest={onExpandContextRequest}
         pendingContextExpansion={pendingContextExpansion}
         contextLoading={contextLoading}
+        onFindWordRequest={onFindWordRequest}
       />
     </div>
   );
+});
+
+const toNestedFileEntries = (status: GitStatus): FileEntry[] => status.files
+    .map((file) => {
+        const staged = status.diffStats?.staged?.[file.path];
+        const working = status.diffStats?.working?.[file.path];
+        return {
+            ...file,
+            insertions: (staged?.insertions ?? 0) + (working?.insertions ?? 0),
+            deletions: (staged?.deletions ?? 0) + (working?.deletions ?? 0),
+            isNew: isNewStatusFile(file),
+        };
+    })
+    .sort((a, b) => a.path.localeCompare(b.path));
+
+interface NestedRepositoryDiffProps {
+    renderSideBySide: boolean;
+    wrapLines: boolean;
+    hideWhitespace: boolean;
+    /**
+     * Find-in-diff: the parent row's `dir/` path. A nested file's find key is
+     * this prefix plus its path inside the nested repository.
+     */
+    findKeyPrefix?: string;
+    registerViewerRef?: (key: string, handle: PierreDiffViewerHandle | null) => void;
+    onFindWordRequest?: (key: string, request: DiffFindWordRequest) => void;
+    /** A find jump into one of this repository's files. */
+    findReveal?: DiffFindReveal | null;
+}
+
+interface NestedRepositoryFileDiffProps extends NestedRepositoryDiffProps {
+    directory: string;
+    file: FileEntry;
+    revision: number;
+}
+
+/** One file of a nested repository, read-only. */
+const NestedRepositoryFileDiff = React.memo<NestedRepositoryFileDiffProps>(({
+    directory,
+    file,
+    revision,
+    renderSideBySide,
+    wrapLines,
+    hideWhitespace,
+    findKeyPrefix,
+    registerViewerRef,
+    onFindWordRequest,
+    findReveal = null,
+}) => {
+    const { t } = useI18n();
+    const { git } = useRuntimeAPIs();
+    const [result, setResult] = React.useState<ComparisonDiffResult>(EMPTY_COMPARISON_DIFF);
+    const [forceRenderLarge, setForceRenderLarge] = React.useState(false);
+    const findKey = findKeyPrefix === undefined ? null : `${findKeyPrefix}${file.path}`;
+    React.useEffect(() => {
+        if (findKey !== null && findReveal?.key === findKey) setForceRenderLarge(true);
+    }, [findKey, findReveal]);
+    const setViewerRef = React.useCallback((handle: PierreDiffViewerHandle | null) => {
+        if (findKey !== null) registerViewerRef?.(findKey, handle);
+    }, [findKey, registerViewerRef]);
+    const handleFindWordRequest = React.useCallback((request: DiffFindWordRequest) => {
+        if (findKey !== null) onFindWordRequest?.(findKey, request);
+    }, [findKey, onFindWordRequest]);
+    // A file changed only in the index has an empty working diff.
+    const staged = isStagedStatusFile(file) && !isWorkingStatusFile(file);
+    const fileStatusKey = `${file.index}:${file.working_dir}:${file.insertions}:${file.deletions}`;
+
+    React.useEffect(() => {
+        let cancelled = false;
+        const runtimeKey = getRuntimeKey();
+        const request: Promise<DiffData> = !git.getGitFileDiff || !git.getGitDiff
+            ? Promise.reject(new Error(t('diffView.unavailable.missingTitle')))
+            : isImageFile(file.path)
+                ? git.getGitFileDiff(directory, { path: file.path, staged }).then((response) => ({
+                    original: response.original ?? '',
+                    modified: response.modified ?? '',
+                    isBinary: response.isBinary,
+                    submodule: response.submodule,
+                    contextMode: 'full',
+                }))
+                : git.getGitDiff(directory, { path: file.path, staged, contextLines: DEFAULT_CONTEXT_DIFF_LINES }).then((response) => ({
+                    ...createTextDiffDataFromPatch(file.path, response.diff, 'patch'),
+                    submodule: response.submodule,
+                }));
+        // A refetch keeps the diff on screen until its replacement arrives.
+        void request.then(
+            (data) => {
+                if (cancelled || runtimeKey !== getRuntimeKey()) return;
+                setResult({ status: 'ready', data });
+            },
+            (error) => {
+                if (cancelled || runtimeKey !== getRuntimeKey()) return;
+                const message = error instanceof GitPathUnavailableError
+                    ? error.reason === 'nested_repository'
+                        ? t('diffView.unavailable.nestedRepositoryTitle')
+                        : error.reason === 'untracked_directory'
+                            ? t('diffView.unavailable.untrackedDirectoryTitle')
+                            : t('diffView.unavailable.missingTitle')
+                    : error instanceof Error ? error.message : String(error);
+                setResult({ status: 'error', message });
+            },
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, [directory, file.path, fileStatusKey, git, revision, staged, t]);
+
+    if (result.status === 'loading') {
+        return (
+            <div className="flex items-center justify-center gap-2 px-4 py-4 typography-meta text-muted-foreground">
+                <Icon name="loader-4" className="size-4 animate-spin" />
+                {t('diffView.state.loadingDiff')}
+            </div>
+        );
+    }
+    if (result.status === 'error') {
+        return <div className="px-4 py-4 text-center typography-meta text-muted-foreground">{result.message}</div>;
+    }
+    if (!forceRenderLarge && file.insertions + file.deletions > LARGE_DIFF_CHANGED_LINES) {
+        return (
+            <div className="flex flex-col items-center gap-2 px-4 py-4 typography-meta text-muted-foreground">
+                {t('diffView.state.largeDiff', { count: file.insertions + file.deletions })}
+                <button
+                    type="button"
+                    className="typography-ui-label text-primary hover:underline"
+                    onClick={() => setForceRenderLarge(true)}
+                >
+                    {t('diffView.actions.renderAnyway')}
+                </button>
+            </div>
+        );
+    }
+    return (
+        <InlineDiffViewer
+            filePath={file.path}
+            diff={result.data}
+            staged={staged}
+            renderSideBySide={renderSideBySide}
+            wrapLines={wrapLines}
+            hideWhitespace={hideWhitespace}
+            viewerRef={setViewerRef}
+            onFindWordRequest={handleFindWordRequest}
+        />
+    );
+});
+
+type NestedRepositoryStatus =
+    | { kind: 'loading' }
+    | { kind: 'ready'; files: FileEntry[] }
+    | { kind: 'error'; message: string };
+
+interface NestedRepositoryChangesProps extends NestedRepositoryDiffProps {
+    /** Absolute path of the nested repository. */
+    directory: string;
+    /** Bumped when the parent's working tree may have changed; the listing reads again. */
+    revision: number;
+}
+
+/**
+ * Body of a status row that is a Git repository of its own inside the
+ * project. The parent's status lists it as one `dir/` row, so its changes are
+ * read from the nested repository: the changed files, each diff opened on
+ * demand, read-only. Committing happens with that repository open as a project.
+ */
+const NestedRepositoryChanges = React.memo<NestedRepositoryChangesProps>(({
+    directory,
+    revision,
+    renderSideBySide,
+    wrapLines,
+    hideWhitespace,
+    findKeyPrefix,
+    registerViewerRef,
+    onFindWordRequest,
+    findReveal = null,
+}) => {
+    const { t } = useI18n();
+    const { git } = useRuntimeAPIs();
+    const addProject = useProjectsStore((state) => state.addProject);
+    const openNewSessionDraft = useSessionUIStore((state) => state.openNewSessionDraft);
+    const [status, setStatus] = React.useState<NestedRepositoryStatus>({ kind: 'loading' });
+    const [retryNonce, setRetryNonce] = React.useState(0);
+    const [expandedFiles, setExpandedFiles] = React.useState<ReadonlySet<string>>(() => new Set());
+
+    React.useEffect(() => {
+        let cancelled = false;
+        const runtimeKey = getRuntimeKey();
+        // A refetch keeps the listing on screen until its replacement arrives.
+        void git.getGitStatus(directory, { fresh: true }).then(
+            (next) => {
+                if (cancelled || runtimeKey !== getRuntimeKey()) return;
+                setStatus({ kind: 'ready', files: toNestedFileEntries(next) });
+            },
+            (error) => {
+                if (cancelled || runtimeKey !== getRuntimeKey()) return;
+                setStatus({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
+            },
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, [directory, git, revision, retryNonce]);
+
+    // A find jump into one of this repository's files opens that file.
+    React.useEffect(() => {
+        if (!findReveal || findKeyPrefix === undefined || !findReveal.key.startsWith(findKeyPrefix)) return;
+        const nestedPath = findReveal.key.slice(findKeyPrefix.length);
+        setExpandedFiles((previous) => (previous.has(nestedPath) ? previous : new Set(previous).add(nestedPath)));
+    }, [findKeyPrefix, findReveal]);
+
+    const toggleFile = React.useCallback((path: string) => {
+        setExpandedFiles((previous) => {
+            const next = new Set(previous);
+            if (!next.delete(path)) next.add(path);
+            return next;
+        });
+    }, []);
+
+    const openAsProject = React.useCallback(async () => {
+        const project = await addProject(directory);
+        if (!project) {
+            toast.error(t('diffView.nestedRepository.openFailed'));
+            return;
+        }
+        openNewSessionDraft({ selectedProjectId: project.id, directoryOverride: project.path });
+    }, [addProject, directory, openNewSessionDraft, t]);
+
+    return (
+        <div className="flex flex-col gap-2 py-3">
+            <div className="flex items-center gap-3 px-3">
+                <div className="min-w-0 flex-1">
+                    <div className="typography-ui-label font-semibold text-foreground">
+                        {t('diffView.unavailable.nestedRepositoryTitle')}
+                    </div>
+                    <div className="typography-meta text-muted-foreground">
+                        {t('diffView.nestedRepository.description')}
+                    </div>
+                </div>
+                <Tooltip>
+                    <TooltipTrigger asChild>
+                        <Button variant="outline" size="sm" className="shrink-0" onClick={() => void openAsProject()}>
+                            {t('diffView.nestedRepository.openAsProject')}
+                        </Button>
+                    </TooltipTrigger>
+                    <TooltipContent sideOffset={6}>{t('contextTooltips.diff.openAsProject')}</TooltipContent>
+                </Tooltip>
+            </div>
+            {status.kind === 'loading' ? (
+                <div className="flex items-center justify-center gap-2 px-4 py-4 typography-meta text-muted-foreground">
+                    <Icon name="loader-4" className="size-4 animate-spin" />
+                    {t('diffView.nestedRepository.loading')}
+                </div>
+            ) : null}
+            {status.kind === 'error' ? (
+                <div className="flex flex-col items-center gap-2 px-4 py-4">
+                    <div className="typography-ui-label font-semibold text-foreground">
+                        {t('diffView.nestedRepository.loadFailed')}
+                    </div>
+                    <div className="typography-meta text-muted-foreground max-w-[32rem] text-center">{status.message}</div>
+                    <button
+                        type="button"
+                        className="typography-ui-label text-primary hover:underline"
+                        onClick={() => setRetryNonce((nonce) => nonce + 1)}
+                    >
+                        {t('diffView.actions.retry')}
+                    </button>
+                </div>
+            ) : null}
+            {status.kind === 'ready' && status.files.length === 0 ? (
+                <div className="px-3 typography-meta text-muted-foreground">{t('diffView.nestedRepository.noChanges')}</div>
+            ) : null}
+            {status.kind === 'ready' && status.files.length > 0 ? (
+                <ul className="flex flex-col">
+                    {status.files.map((nestedFile) => {
+                        const isOpen = expandedFiles.has(nestedFile.path);
+                        const descriptor = describeChange(nestedFile);
+                        return (
+                            <li key={nestedFile.path}>
+                                <button
+                                    type="button"
+                                    aria-expanded={isOpen}
+                                    onClick={() => toggleFile(nestedFile.path)}
+                                    className="flex w-full items-center gap-2 px-3 py-1 text-start text-foreground/80 transition-colors hover:text-foreground"
+                                    title={nestedFile.path}
+                                >
+                                    <Icon name={isOpen ? 'arrow-down-s' : 'arrow-right-s'} className="size-4 shrink-0 text-muted-foreground" />
+                                    <span
+                                        className="typography-micro font-semibold w-4 shrink-0 text-center uppercase"
+                                        style={{ color: descriptor.color }}
+                                        title={t(descriptor.descriptionKey)}
+                                        aria-label={t(descriptor.descriptionKey)}
+                                    >
+                                        {descriptor.code}
+                                    </span>
+                                    <FileTypeIcon filePath={nestedFile.path} className="size-3.5 shrink-0" />
+                                    <span
+                                        className="oc-ui-start-align min-w-0 flex-1 truncate typography-meta"
+                                        style={{ direction: 'rtl', unicodeBidi: 'plaintext' }}
+                                    >
+                                        {nestedFile.path}
+                                    </span>
+                                    {formatDiffTotals(nestedFile.insertions, nestedFile.deletions)}
+                                </button>
+                                {isOpen ? (
+                                    <NestedRepositoryFileDiff
+                                        directory={directory}
+                                        file={nestedFile}
+                                        revision={revision}
+                                        renderSideBySide={renderSideBySide}
+                                        wrapLines={wrapLines}
+                                        hideWhitespace={hideWhitespace}
+                                        findKeyPrefix={findKeyPrefix}
+                                        registerViewerRef={registerViewerRef}
+                                        onFindWordRequest={onFindWordRequest}
+                                        findReveal={findReveal?.key === `${findKeyPrefix}${nestedFile.path}` ? findReveal : null}
+                                    />
+                                ) : null}
+                            </li>
+                        );
+                    })}
+                </ul>
+            ) : null}
+        </div>
+    );
 });
 
 interface MultiFileDiffEntryProps {
@@ -646,6 +931,8 @@ interface MultiFileDiffEntryProps {
     loadFullFiles?: boolean;
     initialDiffData?: DiffData | null;
     comparisonDiff?: ComparisonDiffResult;
+    /** The comparison `comparisonDiff` comes from, for comments. */
+    commentOrigin?: DiffCommentOrigin;
     onRetryComparisonDiff?: () => void;
     /** Full-context variant of `comparisonDiff` for this file, fetched when the user expands collapsed context. */
     loadFullComparisonDiff?: (filePath: string) => Promise<ComparisonDiffResult>;
@@ -660,6 +947,14 @@ interface MultiFileDiffEntryProps {
      * still shows.
      */
     contentRevision?: number;
+    /** Find-in-diff: register this file's rendered viewer handle. */
+    registerViewerRef?: (path: string, handle: PierreDiffViewerHandle | null) => void;
+    /** Reports a primary-modifier word click on `path` so the owner can open find on it. */
+    onFindWordRequest?: (path: string, request: DiffFindWordRequest) => void;
+    /** Reports whether this entry shows the whole file, so find reads it the same way. */
+    onFullContextChange?: (path: string, full: boolean) => void;
+    /** A find jump into this entry; null when the active match is elsewhere. */
+    findReveal?: DiffFindReveal | null;
 }
 
 export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
@@ -682,14 +977,20 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
     loadFullFiles: loadAllFullFiles = false,
     initialDiffData = null,
     comparisonDiff: rangeComparisonDiff,
+    commentOrigin,
     onRetryComparisonDiff,
     loadFullComparisonDiff,
     readOnlyActions = false,
     hunkActionsEnabled = false,
     contentRevision = 0,
+    registerViewerRef,
+    onFindWordRequest,
+    onFullContextChange,
+    findReveal = null,
 }) => {
     const { t } = useI18n();
     const { git } = useRuntimeAPIs();
+    const wholeFileComment = useWholeFileComment({ fileLabel: file.path, origin: rangeComparisonDiff ? commentOrigin : undefined });
     const cachedDiff = useGitStore(
         React.useCallback((state) => {
             return state.directories.get(directory)?.diffCache.get(file.path) ?? null;
@@ -723,6 +1024,16 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
     // this file alone switches to full contents, then replays the expansion.
     const [contextExpansion, setContextExpansion] = React.useState<ContextExpansionRequest | null>(null);
     const loadFullFiles = loadAllFullFiles || contextExpansion !== null;
+    React.useEffect(() => {
+        if (!loadFullFiles || !onFullContextChange) return;
+        onFullContextChange(file.path, true);
+        return () => onFullContextChange(file.path, false);
+    }, [file.path, loadFullFiles, onFullContextChange]);
+    // A find jump into this file shows it even when it is over the large-diff
+    // limit: the match the bar points at has to be on screen.
+    React.useEffect(() => {
+        if (findReveal?.key === file.path) setForceRenderLarge(true);
+    }, [file.path, findReveal]);
     React.useEffect(() => {
         if (!contextExpansion || !loadFullComparisonDiff || !rangeComparisonDiff || rangeComparisonDiff.status !== 'ready') return;
         if (fullComparisonDiff?.source === rangeComparisonDiff) return;
@@ -768,6 +1079,16 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
         registerSectionRef(file.path, node);
     }, [file.path, registerSectionRef]);
 
+    const setViewerRef = React.useCallback((handle: PierreDiffViewerHandle | null) => {
+        registerViewerRef?.(file.path, handle);
+    }, [file.path, registerViewerRef]);
+
+    // Stable per file, so the memoized viewer is not re-rendered by a new
+    // closure on every parent render; `onFindWordRequest` itself is stable.
+    const handleFindWordRequest = React.useCallback((request: DiffFindWordRequest) => {
+        onFindWordRequest?.(file.path, request);
+    }, [file.path, onFindWordRequest]);
+
     const handleOpenChange = React.useCallback((open: boolean) => {
         onExpandedChange(file.path, open);
     }, [file.path, onExpandedChange]);
@@ -777,10 +1098,10 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
     }, [file.path, onSelect]);
 
     // Switching between the staged and unstaged side shows a different diff,
-    // so the side being switched to must not show what it held before.
+    // so the side being switched to must not show what it held before. Reset
+    // while hidden or collapsed too: the entry loads again only once shown.
     const appliedStagedRef = React.useRef(staged);
     React.useEffect(() => {
-        if (!visible) return;
         if (appliedStagedRef.current === staged) return;
         appliedStagedRef.current = staged;
         if (!staged) {
@@ -791,7 +1112,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
 
         setDiffLoadFailure(null);
         lastDiffRequestRef.current = null;
-    }, [staged, visible]);
+    }, [staged]);
 
     // Version the displayed live diff was fetched for: the content revision
     // and the file's status row, which moves with every edit. An older diff
@@ -826,12 +1147,14 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
         let cancelled = false;
         const runtimeKey = getRuntimeKey();
         const contextLines = loadFullFiles ? FULL_CONTEXT_DIFF_LINES : DEFAULT_CONTEXT_DIFF_LINES;
-        const displayRequest = isImageFile(file.path)
-            ? git.getGitFileDiff(directory, { path: file.path, staged })
-            : !loadFullFiles && actionPatch !== null
-                ? Promise.resolve({ diff: actionPatch, submodule: actionSubmodule })
+        const displayRequest = !git.getGitFileDiff || !git.getGitDiff
+            ? Promise.reject(new Error(t('diffView.unavailable.missingTitle')))
+            : isImageFile(file.path)
+                ? git.getGitFileDiff(directory, { path: file.path, staged })
+                : !loadFullFiles && actionPatch !== null
+                    ? Promise.resolve({ diff: actionPatch, submodule: actionSubmodule })
             : git.getGitDiff(directory, { path: file.path, staged, contextLines });
-        const canonicalRequest = hunkEligible && loadFullFiles && actionPatch === null
+        const canonicalRequest = hunkEligible && loadFullFiles && actionPatch === null && git.getGitDiff
             ? git.getGitDiff(directory, { path: file.path, staged, contextLines: DEFAULT_CONTEXT_DIFF_LINES }).then((response) => response.diff)
             : Promise.resolve(actionPatch);
         const fetchPromise = Promise.all([displayRequest, canonicalRequest]);
@@ -1054,26 +1377,24 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
                         </span>
                     </div>
                     <div className="relative flex shrink-0 items-center justify-self-end gap-2">
+                        <ReviewFileMark path={file.path} />
                         {formatDiffTotals(file.insertions, file.deletions)}
                         {showOpenInEditorAction && onOpenInEditor ? (
-                            <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-5 w-5 p-0 opacity-70 hover:opacity-100"
-                                title={t('diffView.actions.openFileInEditorAtChange')}
+                            <ToolbarTooltipButton
+                                label={t('diffView.actions.openFileInEditorAtChange')}
+                                icon={isOpeningInEditor ? 'loader-4' : 'edit'}
+                                iconClassName={isOpeningInEditor ? 'animate-spin' : undefined}
                                 onClick={(event) => {
                                     event.stopPropagation();
                                     onOpenInEditor(file.path, diffData);
                                 }}
                                 disabled={isOpeningInEditor}
-                            >
-                                {isOpeningInEditor ? (
-                                    <Icon name="loader-4" className="size-3.5 animate-spin" />
-                                ) : (
-                                    <Icon name="edit" className="size-3.5" />
-                                )}
-                            </Button>
+                            />
                         ) : null}
+                        <WholeFileCommentButton
+                            onClick={wholeFileComment.toggle}
+                            active={wholeFileComment.isOpen}
+                        />
                         <DiffViewToggle
                             mode={renderSideBySide ? 'side-by-side' : 'unified'}
                             onModeChange={(mode: DiffViewMode) => {
@@ -1081,31 +1402,44 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
                                     mode === 'side-by-side' ? 'side-by-side' : 'inline';
                                 setDiffFileLayout(file.path, nextLayout);
                             }}
-                            className="opacity-70"
                         />
                     </div>
                 </div>
+                {wholeFileComment.editor}
             </div>
+            {wholeFileComment.cards}
             {isExpanded && (
-                <div className="relative bg-background overflow-hidden">
+                // Clip, not hidden: a hidden overflow is a scroll box of its
+                // own, and the diff's sticky scrollbar would stick to it
+                // instead of to the panel.
+                <div className="relative bg-background overflow-clip">
                     {!isMounted && !diffLoadFailure ? (
-                        <div className="h-40 border border-border/40 bg-background/40" />
+                        <div className="h-40 border border-edge-muted bg-background/40" />
                     ) : null}
-                    {diffLoadFailure?.kind === 'unavailable' ? (
+                    {diffLoadFailure?.kind === 'unavailable' && diffLoadFailure.reason === 'nested_repository' ? (
+                        <NestedRepositoryChanges
+                            directory={toAbsolutePath(directory, file.path)}
+                            revision={contentRevision}
+                            renderSideBySide={renderSideBySide}
+                            wrapLines={wrapLines}
+                            hideWhitespace={hideWhitespace}
+                            findKeyPrefix={file.path}
+                            registerViewerRef={registerViewerRef}
+                            onFindWordRequest={onFindWordRequest}
+                            findReveal={findReveal}
+                        />
+                    ) : null}
+                    {diffLoadFailure?.kind === 'unavailable' && diffLoadFailure.reason !== 'nested_repository' ? (
                         <div className="flex flex-col items-center gap-2 px-4 py-8 text-sm text-muted-foreground">
                             <div className="typography-ui-label font-semibold text-foreground">
-                                {diffLoadFailure.reason === 'nested_repository'
-                                    ? t('diffView.unavailable.nestedRepositoryTitle')
-                                    : diffLoadFailure.reason === 'untracked_directory'
-                                        ? t('diffView.unavailable.untrackedDirectoryTitle')
-                                        : t('diffView.unavailable.missingTitle')}
+                                {diffLoadFailure.reason === 'untracked_directory'
+                                    ? t('diffView.unavailable.untrackedDirectoryTitle')
+                                    : t('diffView.unavailable.missingTitle')}
                             </div>
                             <div className="typography-meta text-muted-foreground max-w-[32rem] text-center">
-                                {diffLoadFailure.reason === 'nested_repository'
-                                    ? t('diffView.unavailable.nestedRepositoryDescription')
-                                    : diffLoadFailure.reason === 'untracked_directory'
-                                        ? t('diffView.unavailable.untrackedDirectoryDescription')
-                                        : t('diffView.unavailable.missingDescription')}
+                                {diffLoadFailure.reason === 'untracked_directory'
+                                    ? t('diffView.unavailable.untrackedDirectoryDescription')
+                                    : t('diffView.unavailable.missingDescription')}
                             </div>
                             {diffLoadFailure.reason === 'path_not_found' ? (
                                 <button
@@ -1163,6 +1497,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
                             <InlineDiffViewer
                                 filePath={file.path}
                                 diff={diffData}
+                                commentOrigin={rangeComparisonDiff ? commentOrigin : undefined}
                                 staged={staged}
                                 renderSideBySide={renderSideBySide}
                                 wrapLines={wrapLines}
@@ -1171,6 +1506,8 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
                                 onExpandContextRequest={canLoadFullFile ? setContextExpansion : undefined}
                                 pendingContextExpansion={contextExpansion}
                                 contextLoading={contextExpansion !== null && diffData.contextMode !== 'full' && !diffLoadFailure}
+                                viewerRef={setViewerRef}
+                                onFindWordRequest={handleFindWordRequest}
                             />
                         </>
                     ) : null}
@@ -1196,6 +1533,12 @@ interface DiffViewProps {
     targetFilePath?: string | null;
     /** Render diff content flush with the container edges (no outer padding). */
     flushContent?: boolean;
+    /**
+     * Another project's folder, for a pull request opened from the Tracker:
+     * the view then shows that PR only, read through that project, with
+     * nothing tied to the session on screen. Null works in the panel's own.
+     */
+    directory?: string | null;
 }
 
 export const DiffView: React.FC<DiffViewProps> = ({
@@ -1208,21 +1551,35 @@ export const DiffView: React.FC<DiffViewProps> = ({
     onDiffScopeChange,
     targetFilePath = null,
     flushContent = false,
+    directory: targetDirectory = null,
 }) => {
     const { t } = useI18n();
     const inPanelHeader = useInContextPanelHeader();
     const toolbarRef = React.useRef<HTMLDivElement | null>(null);
     useDiffToolbarFit(toolbarRef);
+    // The view options the toolbar moved into "More actions", read when the
+    // menu opens: the fit sets them as attributes on the row.
+    const [toolbarMenuOptions, setToolbarMenuOptions] = React.useState<ReadonlyArray<keyof typeof DIFF_TOOLBAR_MENU_STEPS>>([]);
+    const handleToolbarMenuOpenChange = React.useCallback((open: boolean) => {
+        if (!open) return;
+        const toolbar = toolbarRef.current;
+        setToolbarMenuOptions((['walkthrough', 'tree', 'wrap', 'whitespace', 'layout'] as const).filter(
+            (option) => toolbar?.hasAttribute(DIFF_TOOLBAR_MENU_STEPS[option]) ?? false,
+        ));
+    }, []);
     const { git, files, sourceControl } = useRuntimeAPIs();
-    const rootDirectory = useEffectiveDirectory();
+    const panelDirectory = useEffectiveDirectory();
+    const foreign = Boolean(targetDirectory);
+    const rootDirectory = targetDirectory ?? panelDirectory;
     const runtimeKey = useGitStore((state) => state.runtimeKey);
-    // Diffs belong to the repository being diffed: when the root is not
-    // itself a repository, operate on the resolved nested repository instead.
-    const { rootIsGitRepo, gitDirectory: nestedGitDirectory, nestedRepos: nestedRepoOptions } = useNestedGitDirectory(rootDirectory ?? null, { enabled: visible, recheckOnOpen: true });
+    // Diffs belong to the repository being diffed: the picked one, or the
+    // root when nothing is picked.
+    const { gitDirectory: nestedGitDirectory, rootIsGitRepo, repositoryOptions, repositoriesKnown } = useNestedGitDirectory(rootDirectory ?? null, { enabled: visible, recheckOnOpen: true });
     const effectiveDirectory = nestedGitDirectory ?? rootDirectory;
     // The binding follows the repository actually being diffed.
     const binding = useRepositoryBinding(effectiveDirectory, sourceControl);
     const openContextSurface = useUIStore((state) => state.openContextSurface);
+    const openContextPanelTab = useUIStore((state) => state.openContextPanelTab);
     const requestWalkthroughTarget = useWalkthroughStore((state) => state.requestTarget);
     const { screenWidth, isMobile } = useDeviceInfo();
 
@@ -1238,6 +1595,10 @@ export const DiffView: React.FC<DiffViewProps> = ({
     const setDiff = useGitStore((state) => state.setDiff);
     const [displayFile, setDisplayFile] = React.useState<string | null>(null);
     const [displayFileStaged, setDisplayFileStaged] = React.useState(false);
+    // A file the last turn's diff did not have, on its way to Changed. The
+    // repository is picked for it once, and its status read once per repository.
+    const [changedFallback, setChangedFallback] = React.useState<{ file: string; picked: boolean; statusReadFor: string | null } | null>(null);
+    const fallbackStatusRequestRef = React.useRef<string | null>(null);
     const [pinnedStackedTarget, setPinnedStackedTarget] = React.useState<string | null>(null);
     const [expandedFiles, setExpandedFiles] = React.useState<Set<string>>(() => new Set());
     const [mountedStackedFiles, setMountedStackedFiles] = React.useState<Set<string>>(() => new Set());
@@ -1248,7 +1609,12 @@ export const DiffView: React.FC<DiffViewProps> = ({
     // status row it hangs off did not move.
     const [workingTreeRevision, setWorkingTreeRevision] = React.useState(0);
     const [reviewDialogOpen, setReviewDialogOpen] = React.useState(false);
-    const [activeDiffScope, setActiveDiffScope] = React.useState<DiffScope>(diffScope ?? 'working');
+    // With no view picked, Changes opens on Branch and waits there for the
+    // base; it falls back to Changed only once the branch has none, so the
+    // view never switches under the person a moment after it opened.
+    const [activeDiffScope, setActiveDiffScope] = React.useState<DiffScope>(
+        diffScope === null && !isVSCodeRuntime() ? 'branch' : diffScope ?? 'working'
+    );
 
     React.useEffect(() => {
         if (diffScope !== null) setActiveDiffScope(diffScope);
@@ -1258,6 +1624,8 @@ export const DiffView: React.FC<DiffViewProps> = ({
     const pendingDiffStaged = useUIStore((state) => state.pendingDiffStaged);
     const pendingDiffScope = useUIStore((state) => state.pendingDiffScope);
     const setPendingDiffFile = useUIStore((state) => state.setPendingDiffFile);
+    const pendingTurnDiffFile = useUIStore((state) => state.pendingTurnDiffFile);
+    const setPendingTurnDiffFile = useUIStore((state) => state.setPendingTurnDiffFile);
     const diffLayoutPreference = useUIStore((state) => state.diffLayoutPreference);
     const diffFileLayout = useUIStore((state) => state.diffFileLayout);
     const setDiffLayoutForAllFiles = useUIStore((state) => state.setDiffLayoutForAllFiles);
@@ -1268,8 +1636,9 @@ export const DiffView: React.FC<DiffViewProps> = ({
     const diffFileListMode = useUIStore((state) => state.diffFileListMode);
     const setDiffFileListMode = useUIStore((state) => state.setDiffFileListMode);
     const openContextFileAtLine = useUIStore((state) => state.openContextFileAtLine);
-    const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-    const sessionMessages = useSessionMessages(activeDiffScope === 'turn' ? currentSessionId ?? '' : '', rootDirectory ?? undefined);
+    // Another project's PR has nothing to do with the session on screen.
+    const panelSessionId = useSessionUIStore((state) => state.currentSessionId);
+    const currentSessionId = foreign ? null : panelSessionId;
     const diffWrapLines = diffWrapLinesStore;
     const forcedStaged = activeDiffScope === 'staged' ? true : activeDiffScope === 'working' ? false : null;
     const activeDiffStaged = forcedStaged ?? displayFileStaged;
@@ -1281,6 +1650,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
     const showWalkthroughAction = activeDiffScope !== 'turn' && !isMobileLayout && !isVSCodeRuntime();
     const showFileSidebar = !hideStackedFileSidebar && !isMobileLayout && screenWidth >= 1024;
     const diffScrollRef = React.useRef<HTMLElement | null>(null);
+    const diffRootRef = React.useRef<HTMLDivElement | null>(null);
     const fileSectionRefs = React.useRef(new Map<string, HTMLDivElement | null>());
     const pendingScrollTargetRef = React.useRef<string | null>(null);
     const pendingScrollFrameRef = React.useRef<number | null>(null);
@@ -1323,36 +1693,18 @@ export const DiffView: React.FC<DiffViewProps> = ({
         });
     }, []);
 
-    // v1 read the last turn's diffs off a working-tree snapshot on the user
-    // message. v2 computes them on request from the turn's snapshots
-    // (`GET /api/session/:id/diff`), merged per file, so a file edited three
-    // times in one turn is one diff. Refetched whenever the transcript moves
-    // (a turn ending is what changes the answer).
-    const [lastTurnDiffs, setLastTurnDiffs] = React.useState<TurnSnapshotDiff[]>([]);
-    const lastMessageId = sessionMessages.length > 0 ? sessionMessages[sessionMessages.length - 1].id : '';
-    React.useEffect(() => {
-        if (activeDiffScope !== 'turn' || !currentSessionId || !visible) return;
-        let cancelled = false;
-        void opencodeClient.getSessionTurnDiff(currentSessionId, { directory: rootDirectory ?? undefined })
-            .then((files) => {
-                if (cancelled) return;
-                setLastTurnDiffs(files.map((entry) => ({
-                    file: entry.file,
-                    patch: entry.patch,
-                    status: entry.status,
-                    additions: entry.additions,
-                    deletions: entry.deletions,
-                })));
-            })
-            .catch((error) => {
-                if (cancelled) return;
-                console.warn('[diff-view] turn diff unavailable:', error instanceof Error ? error.message : error);
-                setLastTurnDiffs([]);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [activeDiffScope, currentSessionId, lastMessageId, rootDirectory, visible]);
+    // The last turn's diffs, merged per file by OpenCode from the turn's
+    // snapshots, so a file edited three times in one turn is one diff. Read
+    // in every scope while the view is shown, so the scope picker's count is
+    // current before the user switches to it.
+    const {
+        diffs: lastTurnDiffs,
+        count: turnFileCount,
+        loaded: turnDiffLoaded,
+        settled: turnDiffSettled,
+        error: turnDiffError,
+        retry: retryTurnDiff,
+    } = useLastTurnDiff(currentSessionId, rootDirectory ?? undefined, { enabled: visible, live: activeDiffScope === 'turn' });
 
     const lastTurnDiffData = React.useMemo(() => {
         const map = new Map<string, DiffData>();
@@ -1381,17 +1733,15 @@ export const DiffView: React.FC<DiffViewProps> = ({
         return status.files.filter(isStagedStatusFile).length;
     }, [status]);
 
-    const turnFileCount = lastTurnDiffs.length;
-
     // ----- Branch scope (all changes on this branch vs its base) -----
     const currentBranch = status?.current ?? null;
-    const pullRequestContext = binding.contexts[0]?.provider === 'github' || binding.contexts[0]?.provider === 'gitlab'
-        ? binding.contexts[0]
-        : null;
     // A pull request opened from the issues and PRs board.
     const requestedPr = usePullRequestSelectionStore((state) => (effectiveDirectory ? state.diffRequests.get(effectiveDirectory) : undefined));
-    const prComparison = usePullRequestComparison(effectiveDirectory ?? null, currentBranch, pullRequestContext, visible && activeDiffScope === 'pr' && !isVSCodeRuntime(), requestedPr);
+    const prComparison = usePullRequestComparison(effectiveDirectory ?? null, currentBranch, binding.contexts[0] ?? null, visible && activeDiffScope === 'pr' && !isVSCodeRuntime(), requestedPr);
+    // Set only when the server serves the project's provider: change-request diffs exist only for those.
+    const pullRequestContext = prComparison.readContext;
     const selectedPr = prComparison.selectedSource;
+    const prChangeRequestTerm = useChangeRequestTerm(prComparison.provider);
     // Taken once the branch is known: the selection it landed in is the real one.
     React.useEffect(() => {
         if (!effectiveDirectory || !requestedPr || !status || selectedPr !== requestedPr) return;
@@ -1445,12 +1795,18 @@ export const DiffView: React.FC<DiffViewProps> = ({
         visible && !isVSCodeRuntime() && isGitRepo !== false,
         { branches, remoteNames, primaryRemote: binding.contexts[0]?.primaryRemote, readContext: binding.contexts[0] ?? null },
     );
+    // The base above reads the branch's pull request; ask for it while shown,
+    // so a stacked branch checked out here compares against its parent.
+    const asksBranchPullRequest = visible && !isVSCodeRuntime() && isGitRepo !== false;
+    useBranchPullRequestRequest(asksBranchPullRequest ? effectiveDirectory ?? null : null, asksBranchPullRequest ? currentBranch : null, binding);
     const showBranchOption = !isVSCodeRuntime() && isBranchScopeAvailable(currentBranch, qualifiedBranchBase);
     // On a branch with a base, the default view is the whole branch against
     // it, uncommitted work included: what its pull request will merge. It
-    // follows the branch until the person picks a view.
+    // follows the branch until the person picks a view. While the base is
+    // still being found the view stays where it is; the coercion below moves
+    // it to Changed once the branch is known to have none.
     React.useEffect(() => {
-        if (diffScope === null) setActiveDiffScope(showBranchOption ? 'branch' : 'working');
+        if (diffScope === null && showBranchOption) setActiveDiffScope('branch');
     }, [diffScope, showBranchOption]);
     // Coercion acts only on CONFIRMED unavailability: the runtime has no branch
     // scope at all, a settled status has no branch (detached HEAD), every base
@@ -1463,6 +1819,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
     // read as "settled without a branch".
     const isBranchStatusResolved = status !== null;
     const branchScopeDefinitelyUnavailable = isVSCodeRuntime()
+        || isGitRepo === false
         || branchMetadataExhausted
         || isBranchScopeDefinitelyUnavailable(
             currentBranch,
@@ -1493,13 +1850,19 @@ export const DiffView: React.FC<DiffViewProps> = ({
     }, [activeDiffScope, branchScopeDefinitelyUnavailable, diffScope, onDiffScopeChange]);
 
     const comparisonSource = React.useMemo<GitComparisonSource | null>(() => {
-        if (activeDiffScope === 'pr') return selectedPr;
+        if (activeDiffScope === 'pr') return prComparison.diffUnavailable ? null : selectedPr;
         if (activeDiffScope === 'commit' && selectedCommitHash) return { kind: 'commit', hash: selectedCommitHash };
         if (activeDiffScope === 'branch' && qualifiedBranchBase && currentBranch) {
             return { kind: 'branch', baseRef: qualifiedBranchBase, headRef: currentBranch };
         }
         return null;
-    }, [activeDiffScope, qualifiedBranchBase, currentBranch, selectedCommitHash, selectedPr]);
+    }, [activeDiffScope, qualifiedBranchBase, currentBranch, selectedCommitHash, selectedPr, prComparison.diffUnavailable]);
+    const selectedPrHead = selectedPr ? prComparison.prs.find((pr) => pr.number === selectedPr.number)?.headSha : undefined;
+    const commentOrigin = React.useMemo(
+        () => diffCommentOriginFromSource(comparisonSource, { provider: prComparison.provider, revision: selectedPrHead }),
+        [comparisonSource, prComparison.provider, selectedPrHead],
+    );
+    const { review: changeRequestReview, provider: reviewProvider } = useComparisonReview(prComparison, effectiveDirectory, visible && activeDiffScope === 'pr' && !isVSCodeRuntime());
     const comparison = useGitComparison(effectiveDirectory ?? null, comparisonSource, visible && !isVSCodeRuntime(), activeDiffScope === 'branch' ? branchRevision : '', prComparison.readContext, prComparison.provider);
     const { fetchDiff: loadComparisonDiff, fetchFullFile: loadComparisonFullFile } = comparison;
     const commitFiles = activeDiffScope === 'commit' ? comparison.files : null;
@@ -1734,6 +2097,11 @@ export const DiffView: React.FC<DiffViewProps> = ({
         if (visibleSyncFrameRef.current !== null) return;
         visibleSyncFrameRef.current = window.requestAnimationFrame(syncVisibleStackedFiles);
     }, [syncVisibleStackedFiles, visible]);
+    // The file entries' callbacks reach the sync through this ref, so they
+    // keep their identity when the view is shown or hidden: a new callback
+    // re-rendered every entry (150 of them in a large change) on each open.
+    const queueVisibleStackedFilesSyncRef = React.useRef(queueVisibleStackedFilesSync);
+    queueVisibleStackedFilesSyncRef.current = queueVisibleStackedFilesSync;
 
     React.useEffect(() => {
         const scrollRoot = diffScrollRef.current;
@@ -1886,7 +2254,9 @@ export const DiffView: React.FC<DiffViewProps> = ({
         }
 
         const normalizedTarget = targetFilePath?.trim();
-        if (!normalizedTarget) {
+        // Listings are relative, so a chip's absolute path names no row here.
+        // Its click resolves the row through pendingTurnDiffFile below.
+        if (!normalizedTarget || isAbsoluteFilePath(normalizedTarget)) {
             return;
         }
 
@@ -1898,6 +2268,76 @@ export const DiffView: React.FC<DiffViewProps> = ({
         expandStackedFile(normalizedTarget);
         setScrollRequestNonce((value) => value + 1);
     }, [activeDiffScope, expandStackedFile, targetFilePath]);
+
+    const revealListedFile = React.useCallback((path: string) => {
+        setDisplayFile(path);
+        setDisplayFileStaged(false);
+        shouldPinAfterAlignRef.current = true;
+        pendingScrollTargetRef.current = path;
+        expandStackedFile(path);
+        setScrollRequestNonce((value) => value + 1);
+    }, [expandStackedFile]);
+
+    // A click asked for a file in the last turn's diff. Only an answer to the
+    // session's current state decides: a list kept from an earlier turn would
+    // send a file this turn did change to Changed, and a failed read keeps its
+    // retry. Asked once per click, so picking Last turn by hand stays there.
+    React.useEffect(() => {
+        if (!pendingTurnDiffFile || !visible) return;
+        if (diffScope !== 'turn' || pendingTurnDiffFile.sessionId !== currentSessionId) {
+            setPendingTurnDiffFile(null);
+            return;
+        }
+        // Entering the scope resets what is expanded, so wait for that first.
+        if (!turnDiffSettled || activeDiffScope !== 'turn') return;
+        setPendingTurnDiffFile(null);
+        const file = toAbsoluteFilePath(rootDirectory, pendingTurnDiffFile.file);
+        const listed = findRepoFile(file, rootDirectory, lastTurnDiffs.flatMap((diff) => diff.file ?? []));
+        if (listed) {
+            revealListedFile(listed);
+            return;
+        }
+        fallbackStatusRequestRef.current = null;
+        setChangedFallback({ file, picked: false, statusReadFor: null });
+        setActiveDiffScope('working');
+        onDiffScopeChange?.('working');
+    }, [activeDiffScope, currentSessionId, diffScope, lastTurnDiffs, onDiffScopeChange, pendingTurnDiffFile, revealListedFile, rootDirectory, setPendingTurnDiffFile, turnDiffSettled, visible]);
+
+    // Changed reads one repository, and the status on hand may predate the
+    // turn, so the file is looked for in its own repository's fresh status. A
+    // repository the picker drops again (a broken `.git`) ends the attempt.
+    React.useEffect(() => {
+        if (!changedFallback || !visible || !effectiveDirectory) return;
+        if (activeDiffScope !== 'working') {
+            setChangedFallback(null);
+            return;
+        }
+        if (!repositoriesKnown) return;
+        const repository = findFileRepository(changedFallback.file, [
+            ...(rootIsGitRepo && rootDirectory ? [rootDirectory] : []),
+            ...(repositoryOptions ?? []),
+        ]);
+        if (repository && repository !== effectiveDirectory && rootDirectory) {
+            if (changedFallback.picked) {
+                setChangedFallback(null);
+                return;
+            }
+            setChangedFallback({ ...changedFallback, picked: true });
+            selectNestedRepo(rootDirectory, repository);
+            return;
+        }
+        if (changedFallback.statusReadFor !== effectiveDirectory) {
+            if (fallbackStatusRequestRef.current === effectiveDirectory) return;
+            fallbackStatusRequestRef.current = effectiveDirectory;
+            void fetchStatus(effectiveDirectory, git, { silent: true }).finally(() => {
+                setChangedFallback((current) => current && { ...current, statusReadFor: effectiveDirectory });
+            });
+            return;
+        }
+        setChangedFallback(null);
+        const listed = findRepoFile(changedFallback.file, effectiveDirectory, changedFiles.map((file) => file.path));
+        if (listed) revealListedFile(listed);
+    }, [activeDiffScope, changedFallback, changedFiles, effectiveDirectory, fetchStatus, git, repositoriesKnown, repositoryOptions, revealListedFile, rootDirectory, rootIsGitRepo, selectNestedRepo, visible]);
 
     React.useEffect(() => {
         if (!displayFile) {
@@ -1918,8 +2358,8 @@ export const DiffView: React.FC<DiffViewProps> = ({
         } else {
             map.delete(path);
         }
-        queueVisibleStackedFilesSync();
-    }, [queueVisibleStackedFilesSync]);
+        queueVisibleStackedFilesSyncRef.current();
+    }, []);
 
     const handleStackedEntryExpandedChange = React.useCallback((path: string, expanded: boolean) => {
         cancelPendingScrollAlignment();
@@ -1944,8 +2384,8 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 return next;
             });
         }
-        queueVisibleStackedFilesSync();
-    }, [cancelPendingScrollAlignment, queueVisibleStackedFilesSync]);
+        queueVisibleStackedFilesSyncRef.current();
+    }, [cancelPendingScrollAlignment]);
 
     const handleExpandOrCollapseAll = React.useCallback(() => {
         cancelPendingScrollAlignment();
@@ -1973,6 +2413,15 @@ export const DiffView: React.FC<DiffViewProps> = ({
         scrollRoot.scrollTo({ top: scrollRoot.scrollTop + scrollOffset, behavior: 'auto' });
         return true;
     }, []);
+
+    // Which side of a file's diff is showing: the scope can force it, otherwise
+    // only the file the user opened on the staged side is staged.
+    const getFileStaged = React.useCallback((path: string) => {
+        if (forcedStaged !== null) {
+            return forcedStaged;
+        }
+        return displayFileStaged && path === displayFile;
+    }, [displayFile, displayFileStaged, forcedStaged]);
 
     React.useEffect(() => {
         const target = pendingScrollTargetRef.current;
@@ -2132,38 +2581,233 @@ export const DiffView: React.FC<DiffViewProps> = ({
         scrollToFile(value);
     }, [cancelPendingScrollAlignment, expandStackedFile, isTreeMode, scrollToFile]);
 
-    // Step review to the adjacent changed file (alt+arrow): selects, expands
-    // a collapsed section, and scrolls to it. Window-level because the diff
-    // surface has no persistent focus target; guarded off editable fields.
-    React.useEffect(() => {
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (!visible) return;
-            if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-            const target = event.target;
-            if (target instanceof HTMLElement && (
-                target.isContentEditable
-                || target.tagName === 'INPUT'
-                || target.tagName === 'TEXTAREA'
-                || target.closest('[role="dialog"]')
-            )) {
-                return;
-            }
-            event.preventDefault();
-            if (navigationFiles.length === 0) return;
-            const delta = event.key === 'ArrowDown' ? 1 : -1;
-            const currentPath = isTreeMode ? treeSelectedFile?.path : displayFile;
-            const index = currentPath ? navigationFiles.findIndex((file) => file.path === currentPath) : -1;
-            const nextIndex = index === -1
-                ? (delta > 0 ? 0 : navigationFiles.length - 1)
-                : index + delta;
-            const next = navigationFiles[nextIndex];
-            if (!next) return;
-            handleSelectFileAndScroll(next.path);
+    // Step review to the adjacent changed file: selects, expands a collapsed
+    // section, and scrolls to it. Guarded off editable fields, because the
+    // diff surface has no persistent focus target.
+    const stepChangedFile = (event: KeyboardEvent, delta: -1 | 1): boolean | void => {
+        if (!visible) return false;
+        const target = event.target;
+        if (target instanceof HTMLElement && (
+            target.isContentEditable
+            || target.tagName === 'INPUT'
+            || target.tagName === 'TEXTAREA'
+            || target.closest('[role="dialog"]')
+        )) {
+            return false;
+        }
+        if (navigationFiles.length === 0) return;
+        const currentPath = isTreeMode ? treeSelectedFile?.path : displayFile;
+        const index = currentPath ? navigationFiles.findIndex((file) => file.path === currentPath) : -1;
+        const nextIndex = index === -1
+            ? (delta > 0 ? 0 : navigationFiles.length - 1)
+            : index + delta;
+        const next = navigationFiles[nextIndex];
+        if (!next) return;
+        handleSelectFileAndScroll(next.path);
+    };
+    useKeybinds({
+        diff_next_file: (event) => stepChangedFile(event, 1),
+        diff_previous_file: (event) => stepChangedFile(event, -1),
+    });
+
+    // ----- Find in diff -----
+    // Files the bar can search. `load` mirrors the viewer's own read: the side
+    // it shows, the context it shows (a file whose collapsed context the user
+    // expanded shows the whole file), and for a nested repository's row, the
+    // files read from that repository. A range scope reads a file's patch
+    // through the same fetchComparisonDiffEntry the expanded entries use (that
+    // call does not write into the range cache, so an unexpanded file the bar
+    // read is fetched again when it is later expanded).
+    const [findFullContextFiles, setFindFullContextFiles] = React.useState<ReadonlySet<string>>(() => new Set());
+    const handleFullContextChange = React.useCallback((path: string, full: boolean) => {
+        setFindFullContextFiles((previous) => {
+            if (previous.has(path) === full) return previous;
+            const next = new Set(previous);
+            if (full) next.add(path);
+            else next.delete(path);
+            return next;
+        });
+    }, []);
+
+    const readNestedRepositoryForFind = React.useCallback(async (
+        rowPath: string,
+        layout: DiffFindLayout,
+        revision: string,
+    ): Promise<DiffFindNestedSources | null> => {
+        if (!effectiveDirectory) return null;
+        const nestedDirectory = toAbsolutePath(effectiveDirectory, rowPath);
+        const status = await git.getGitStatus(nestedDirectory, { fresh: true });
+        // Same reads as NestedRepositoryFileDiff: the side the row shows, at
+        // patch context. Keys are the row path plus the nested path, the key
+        // that row's viewers register under.
+        return {
+            nestedSources: toNestedFileEntries(status).map((nestedFile) => ({
+                filePath: `${rowPath}${nestedFile.path}`,
+                layout,
+                revision,
+                load: async () => {
+                    if (isImageFile(nestedFile.path)) return null;
+                    if (!git.getGitDiff) return null;
+                    const staged = isStagedStatusFile(nestedFile) && !isWorkingStatusFile(nestedFile);
+                    const response = await git.getGitDiff(nestedDirectory, { path: nestedFile.path, staged, contextLines: DEFAULT_CONTEXT_DIFF_LINES });
+                    const data = { ...createTextDiffDataFromPatch(nestedFile.path, response.diff, 'patch'), submodule: response.submodule };
+                    return resolveFindDiff(diffDataToFileDiff(nestedFile.path, data), diffHideWhitespace);
+                },
+            })),
         };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [displayFile, handleSelectFileAndScroll, isTreeMode, navigationFiles, treeSelectedFile, visible]);
+    }, [diffHideWhitespace, effectiveDirectory, git]);
+
+    // The bar reads files one at a time; the first local read asks for every
+    // file of its side and context in one request (`findDiffBatch.ts`), and a
+    // runtime without the batched read (VS Code) reads each file on its own.
+    const [readFindDiffBatch] = React.useState(createFindDiffBatchReader);
+    const diffFindSourcesRef = React.useRef<readonly DiffFindSource[]>([]);
+    const readBatchedDiffForFind = React.useCallback((
+        directory: string,
+        filePath: string,
+        revision: string,
+        staged: boolean,
+        fullContext: boolean,
+    ): Promise<GitPathDiffBatchEntry | null> => {
+        if (!git.getGitDiffs) return Promise.resolve(null);
+        const peers = diffFindSourcesRef.current
+            .filter((source) => !isImageFile(source.filePath)
+                && getFileStaged(source.filePath) === staged
+                && findFullContextFiles.has(source.filePath) === fullContext)
+            .map((source) => ({ filePath: source.filePath, revision: source.revision ?? '' }));
+        return readFindDiffBatch({
+            directory,
+            filePath,
+            revision,
+            staged,
+            contextLines: fullContext ? FULL_CONTEXT_DIFF_LINES : DEFAULT_CONTEXT_DIFF_LINES,
+            peers,
+            getGitDiffs: (target, options) => git.getGitDiffs?.(target, options) ?? Promise.resolve([]),
+        });
+    }, [findFullContextFiles, getFileStaged, git, readFindDiffBatch]);
+
+    const loadFileDiffForFind = React.useCallback(async (
+        file: FileEntry,
+        revision: string,
+    ): Promise<FileDiffMetadata | DiffFindNestedSources | null> => {
+        const filePath = file.path;
+        const fullContext = findFullContextFiles.has(filePath);
+        if (activeDiffScope === 'turn') {
+            const data = lastTurnDiffData.get(filePath);
+            return resolveFindDiff(data ? diffDataToFileDiff(filePath, data) : null, diffHideWhitespace);
+        }
+        if (activeDiffScope === 'branch' || activeDiffScope === 'commit' || activeDiffScope === 'pr') {
+            const entry = comparisonDiffData.get(filePath);
+            if (!fullContext && entry?.status === 'ready') {
+                return resolveFindDiff(diffDataToFileDiff(filePath, entry.data), diffHideWhitespace);
+            }
+            // Reserved: the range cache owns this read; the revision moves when it lands.
+            if (!fullContext && entry?.status === 'loading') return null;
+            const result = fullContext && loadFullComparisonDiff
+                ? await loadFullComparisonDiff(filePath)
+                : await fetchComparisonDiffEntry(filePath);
+            if (result.status !== 'ready') throw new Error(result.status === 'error' ? result.message : 'Diff not loaded');
+            return resolveFindDiff(diffDataToFileDiff(filePath, result.data), diffHideWhitespace);
+        }
+        if (!effectiveDirectory || isImageFile(filePath)) return null;
+        if (!git.getGitDiff) return null;
+        const getGitDiff = git.getGitDiff;
+        // Search exactly the side the viewer renders. `getGitDiff` reads the
+        // unstaged (index -> working tree) side when `staged` is false and the
+        // staged (HEAD -> index) side when it is true, the same read the viewer
+        // does. `getGitFileDiff`'s unstaged read is the combined HEAD -> working
+        // tree diff, a different side, so it must not be searched here. Nothing
+        // is written to the shared diffCache, which holds `getGitFileDiff`
+        // output for the viewer's fallback and the prefetcher.
+        const staged = getFileStaged(filePath);
+        const contextLines = fullContext ? FULL_CONTEXT_DIFF_LINES : DEFAULT_CONTEXT_DIFF_LINES;
+        let response: Awaited<ReturnType<typeof getGitDiff>>;
+        try {
+            const batched = await readBatchedDiffForFind(effectiveDirectory, filePath, revision, staged, fullContext);
+            if (batched && !batched.ok && batched.reason) throw new GitPathUnavailableError(batched.error, batched.reason);
+            response = batched?.ok
+                ? batched.diff
+                : await getGitDiff(effectiveDirectory, { path: filePath, staged, contextLines });
+        } catch (error) {
+            if (!(error instanceof GitPathUnavailableError)) throw error;
+            if (error.reason === 'nested_repository') return readNestedRepositoryForFind(filePath, getLayoutForFile(file), revision);
+            // Gone since the listing, or a folder Git keeps as one row: the
+            // entry shows a note and there is nothing to search.
+            return null;
+        }
+        const next = { ...createTextDiffDataFromPatch(filePath, response.diff, fullContext ? 'full' : 'patch'), submodule: response.submodule };
+        return resolveFindDiff(diffDataToFileDiff(filePath, next), diffHideWhitespace);
+    }, [activeDiffScope, comparisonDiffData, diffHideWhitespace, effectiveDirectory, fetchComparisonDiffEntry, findFullContextFiles, getFileStaged, getLayoutForFile, git, lastTurnDiffData, loadFullComparisonDiff, readBatchedDiffForFind, readNestedRepositoryForFind]);
+
+    // `diffFindSources` must stay identity-stable across renders, so `load`
+    // reads the latest reader through this ref instead of capturing it.
+    const loadFileDiffForFindRef = React.useRef(loadFileDiffForFind);
+    loadFileDiffForFindRef.current = loadFileDiffForFind;
+
+    // `revision` is what the hook re-reads on: hiding whitespace changes the
+    // rendered diff, expanding a file's context shows the whole file, the side
+    // (staged vs working) changes which content is searched, a live diff's
+    // refresh signal moves with an edit, and a range or turn payload replaced
+    // by a new read changes the content. Layout is deliberately excluded. The
+    // range and turn maps are read through scope-gated handles so another
+    // scope keeps `sources` identity-stable.
+    const findRangeEntries = activeDiffScope === 'branch' || activeDiffScope === 'commit' || activeDiffScope === 'pr'
+        ? comparisonDiffData
+        : null;
+    const findTurnEntries = activeDiffScope === 'turn' ? lastTurnDiffData : null;
+    // The local read path (all/working/staged) resolves a per-file side; the
+    // range and turn paths ignore it. Gating the side token on this keeps range
+    // `sources` identity-stable when the selected file moves.
+    const findUsesLocalRead = activeDiffScope === 'all' || activeDiffScope === 'working' || activeDiffScope === 'staged';
+    const diffFindSources = React.useMemo<DiffFindSource[]>(
+        () => changedFiles.map((file) => {
+            const rangeEntry = findRangeEntries?.get(file.path);
+            const content = findRangeEntries
+                ? `${rangeEntry?.status ?? 'absent'}:${findPayloadRevision(rangeEntry)}`
+                : findTurnEntries
+                    ? findPayloadRevision(findTurnEntries.get(file.path))
+                    : findUsesLocalRead
+                        ? `${getFileStaged(file.path) ? 'staged' : 'unstaged'}:${workingTreeRevision + (fileDiffRefreshNonce.get(file.path) ?? 0)}`
+                        : 'local';
+            const revision = `${diffHideWhitespace ? 'hide' : 'show'}|${findFullContextFiles.has(file.path) ? 'full' : 'patch'}|${content}`;
+            return {
+                filePath: file.path,
+                layout: getLayoutForFile(file),
+                revision,
+                load: () => loadFileDiffForFindRef.current(file, revision),
+            };
+        }),
+        [changedFiles, diffHideWhitespace, fileDiffRefreshNonce, findFullContextFiles, findRangeEntries, findTurnEntries, findUsesLocalRead, getFileStaged, getLayoutForFile, workingTreeRevision],
+    );
+
+    diffFindSourcesRef.current = diffFindSources;
+    const diffFind = useDiffFind({ sources: diffFindSources });
+
+    // Bumped with each jump so the entry holding the match renders it even when
+    // it is behind "Render anyway", and a nested repository opens its file.
+    const [findReveal, setFindReveal] = React.useState<DiffFindReveal | null>(null);
+    const changedFilesRef = React.useRef(changedFiles);
+    changedFilesRef.current = changedFiles;
+    const revealFindMatch = React.useCallback((match: DiffFindMatch) => {
+        // A nested repository's file is keyed under its row's `dir/` path.
+        const rowPath = changedFilesRef.current.find((file) => isFindRevealFor(file.path, match.filePath))?.path ?? match.filePath;
+        setFindReveal((previous) => ({ key: match.filePath, nonce: (previous?.nonce ?? 0) + 1 }));
+        // Showing another file shows its default side, like every other way of
+        // selecting it; the side its matches were read from depends on it.
+        if (isTreeMode && rowPath !== displayFile) {
+            setDisplayFile(rowPath);
+            setDisplayFileStaged(activeDiffScope === 'staged');
+        }
+        expandStackedFile(rowPath);
+        scrollToFile(rowPath);
+    }, [activeDiffScope, displayFile, expandStackedFile, isTreeMode, scrollToFile]);
+
+    const { registerViewer: registerViewerRef, openOnWord: handleFindWordRequest, focusNonce: findFocusNonce } = useDiffFindSurface({
+        find: diffFind,
+        visible,
+        rootRef: diffRootRef,
+        reveal: revealFindMatch,
+    });
 
     // The header toggle picks the layout for every diff from now on: it writes
     // the Appearance setting and drops the per-file choices.
@@ -2174,7 +2818,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
     const [openingEditorFilePath, setOpeningEditorFilePath] = React.useState<string | null>(null);
 
     const openFileInEditorAtChange = React.useCallback(async (filePath: string, cachedDiffData: DiffData | null) => {
-        if (!effectiveDirectory || !filePath) {
+        if (!rootDirectory || !effectiveDirectory || !filePath) {
             return;
         }
 
@@ -2189,7 +2833,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 targetLine = getFirstChangedModifiedLine(cachedDiffData.original, cachedDiffData.modified);
             }
 
-            if (targetLine === null) {
+            if (targetLine === null && git.getGitDiff) {
                 try {
                     const patchResponse = await git.getGitDiff(effectiveDirectory, {
                         path: filePath,
@@ -2203,7 +2847,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
             }
 
             let diffForNavigation = cachedDiffData;
-            if (targetLine === null || !diffForNavigation) {
+            if ((targetLine === null || !diffForNavigation) && git.getGitFileDiff) {
                 const response = await git.getGitFileDiff(effectiveDirectory, { path: filePath, staged: activeDiffStaged });
                 const fetchedDiff = {
                     original: response.original ?? '',
@@ -2217,19 +2861,23 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 }
             }
 
-            const resolvedTargetLine = targetLine ?? ((diffForNavigation.isBinary || isImageFile(filePath))
-                ? 1
-                : getFirstChangedModifiedLine(diffForNavigation.original, diffForNavigation.modified));
+            const resolvedTargetLine = targetLine
+            ?? (diffForNavigation && !diffForNavigation.isBinary && !isImageFile(filePath)
+              ? getFirstChangedModifiedLine(diffForNavigation.original, diffForNavigation.modified)
+              : 1);
 
             const absolutePath = toAbsolutePath(effectiveDirectory, filePath);
             const openValidation = await validateContextFileOpen(files, absolutePath, { directory: effectiveDirectory });
             if (!openValidation.ok) {
-                toast.error(getContextFileOpenFailureMessage(openValidation.reason));
+                toastContextFileOpenFailure(absolutePath, openValidation);
                 return;
             }
 
+            // The editor tab belongs to the panel's root. Keyed by the nested
+            // repository being diffed, it would park under a key the panel
+            // never displays.
             openContextFileAtLine(
-                effectiveDirectory,
+                rootDirectory,
                 absolutePath,
                 resolvedTargetLine,
                 1,
@@ -2237,13 +2885,21 @@ export const DiffView: React.FC<DiffViewProps> = ({
         } finally {
             setOpeningEditorFilePath((current) => (current === filePath ? null : current));
         }
-    }, [activeDiffStaged, effectiveDirectory, files, git, openContextFileAtLine, setDiff]);
+    }, [activeDiffStaged, effectiveDirectory, files, git, openContextFileAtLine, rootDirectory, setDiff]);
+    const handleOpenInEditor = React.useCallback((filePath: string, diffData: DiffData | null) => {
+        void openFileInEditorAtChange(filePath, diffData);
+    }, [openFileInEditorAtChange]);
+    const handleRetryComparisonDiff = React.useCallback(() => setComparisonRetryRevision((revision) => revision + 1), []);
 
     const renderStackedDiffView = () => {
         if (!effectiveDirectory) return null;
-        const renderEntry = (file: FileEntry, isSingleFile = false) => (
+        const renderEntry = (file: FileEntry, isSingleFile = false) => {
+            const isExpanded = isSingleFile || expandedFiles.has(file.path);
+            return (
             <MultiFileDiffEntry
-                visible={visible}
+                // Only an expanded entry loads while shown; a collapsed one
+                // stays out of the re-render when the view is shown or hidden.
+                visible={visible && isExpanded}
                 key={`${getRuntimeKey()}:${effectiveDirectory}:${file.path}`}
                 directory={effectiveDirectory}
                 file={file}
@@ -2251,16 +2907,18 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 wrapLines={diffWrapLines}
                 hideWhitespace={diffHideWhitespace}
                 isSelected={false}
-                isExpanded={isSingleFile || expandedFiles.has(file.path)}
+                isExpanded={isExpanded}
                 isMounted={isSingleFile || mountedStackedFiles.has(file.path) || file.path === pinnedStackedTarget}
                 onSelect={handleSelectFile}
                 onExpandedChange={handleStackedEntryExpandedChange}
                 registerSectionRef={registerSectionRef}
-                showOpenInEditorAction={showOpenInEditorAction && activeDiffScope !== 'turn'}
+                registerViewerRef={registerViewerRef}
+                onFindWordRequest={handleFindWordRequest}
+                onFullContextChange={handleFullContextChange}
+                findReveal={findReveal && isFindRevealFor(file.path, findReveal.key) ? findReveal : null}
+                showOpenInEditorAction={showOpenInEditorAction && activeDiffScope !== 'turn' && !foreign && !(activeDiffScope === 'pr' && selectedPr?.linked)}
                 isOpeningInEditor={openingEditorFilePath === file.path}
-                onOpenInEditor={(filePath, diffData) => {
-                    void openFileInEditorAtChange(filePath, diffData);
-                }}
+                onOpenInEditor={handleOpenInEditor}
                 staged={getFileStaged(file.path)}
                 readOnlyActions={activeDiffScope === 'branch' || activeDiffScope === 'commit' || activeDiffScope === 'pr'}
                 hunkActionsEnabled={activeDiffScope === 'all' || activeDiffScope === 'working' || activeDiffScope === 'staged'}
@@ -2268,7 +2926,8 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 comparisonDiff={activeDiffScope === 'branch' || activeDiffScope === 'commit' || activeDiffScope === 'pr'
                     ? comparisonDiffData.get(file.path) ?? EMPTY_COMPARISON_DIFF
                     : undefined}
-                onRetryComparisonDiff={() => setComparisonRetryRevision((revision) => revision + 1)}
+                commentOrigin={commentOrigin}
+                onRetryComparisonDiff={handleRetryComparisonDiff}
                 loadFullComparisonDiff={loadFullComparisonDiff}
                 initialDiffData={
                     activeDiffScope === 'turn'
@@ -2276,14 +2935,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
                         : null
                 }
             />
-        );
-
-
-        const getFileStaged = (path: string) => {
-            if (forcedStaged !== null) {
-                return forcedStaged;
-            }
-            return displayFileStaged && path === displayFile;
+            );
         };
 
         return (
@@ -2318,8 +2970,8 @@ export const DiffView: React.FC<DiffViewProps> = ({
                     </>
                 )}
                 {showFileSidebar && !isTreeMode && (
-                    <section className="hidden lg:flex w-72 flex-col rounded-xl border border-border/60 bg-background/70 overflow-hidden">
-                        <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/40">
+                    <section className="hidden lg:flex w-72 flex-col rounded-xl border border-edge bg-background/70 overflow-hidden">
+                        <div className="flex items-center justify-between px-3 py-1.5 border-b border-edge-muted">
                             <span className="typography-ui-header font-semibold text-foreground">{t('diffView.section.files')}</span>
                             <span className="typography-meta text-muted-foreground">{changedFiles.length}</span>
                         </div>
@@ -2331,16 +2983,31 @@ export const DiffView: React.FC<DiffViewProps> = ({
                     </section>
                 )}
                 <div className="relative flex-1 min-w-0 min-h-0 h-full">
+                    {diffFind.isOpen && (
+                        <DiffFindBar
+                            query={diffFind.query}
+                            onQueryChange={diffFind.setQuery}
+                            total={diffFind.matches.length}
+                            currentIndex={diffFind.currentIndex}
+                            isSearching={diffFind.isSearching}
+                            failedCount={diffFind.failedCount}
+                            onNext={diffFind.next}
+                            onPrevious={diffFind.previous}
+                            onClose={diffFind.close}
+                            focusNonce={findFocusNonce}
+                        />
+                    )}
                     <ScrollableOverlay
                         ref={diffScrollRef}
                         outerClassName="min-h-0 h-full"
-                        className="[overflow-anchor:none] pb-16"
+                        className="[overflow-anchor:none]"
                         disableHorizontal
                         observeMutations={false}
                         preventOverscroll
                         data-diff-virtual-root
                     >
-                        <div className="flex flex-col [overflow-anchor:none]" data-diff-virtual-content>
+                        {/* The end space is the content's: padding on the scroller would hold a diff's sticky scrollbar that far above the panel's bottom. */}
+                        <div className="flex flex-col [overflow-anchor:none] pb-16" data-diff-virtual-content>
                             {isTreeMode
                                 ? treeSelectedFile && renderEntry(treeSelectedFile, true)
                                 : changedFiles.map((file) => renderEntry(file))}
@@ -2379,13 +3046,14 @@ export const DiffView: React.FC<DiffViewProps> = ({
         }
 
         if (activeDiffScope === 'pr') {
+            if (prComparison.diffUnavailable) return <ChangeRequestDiffUnavailable provider={prComparison.provider} />;
             if (!selectedPr || comparison.error) {
                 return <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                     {!comparison.error && !prComparison.error && !prComparison.loading
                         && <Icon name="git-pull-request" className="size-6 text-muted-foreground" />}
                     <p className="typography-meta text-muted-foreground">{comparison.error ?? prComparison.error ?? (prComparison.loading
-                        ? t(changeRequestCopy('session.githubPrPicker.loading.pullRequests', prComparison.provider))
-                        : t(changeRequestCopy('pullRequestComparison.pickAbove', prComparison.provider)))}</p>
+                        ? t(changeRequestCopy('session.githubPrPicker.loading.pullRequests', prChangeRequestTerm))
+                        : t(changeRequestCopy('pullRequestComparison.pickAbove', prChangeRequestTerm)))}</p>
                     {(comparison.error || prComparison.error) && <Button variant="outline" size="sm" onClick={() => {
                         if (selectedPr) void comparison.refresh();
                         else void prComparison.refresh();
@@ -2417,7 +3085,10 @@ export const DiffView: React.FC<DiffViewProps> = ({
         }
 
         if (activeDiffScope === 'branch') {
-            if (!isBranchBaseResolved) {
+            // A base not found while the status or the binding (whose pull
+            // request names it) still load is still being resolved, not missing.
+            const baseInputsLoading = status === null || binding.status === 'idle' || binding.status === 'loading';
+            if (!isBranchBaseResolved || (!qualifiedBranchBase && baseInputsLoading)) {
                 return (
                     <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
                         <Icon name="loader-4" className="size-4 animate-spin" />
@@ -2462,6 +3133,27 @@ export const DiffView: React.FC<DiffViewProps> = ({
             }
         }
 
+        if (activeDiffScope === 'turn' && turnDiffError) {
+            return (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-sm text-muted-foreground">
+                    <div className="typography-ui-label font-semibold text-foreground">{t('diffView.state.failedToLoadDiff')}</div>
+                    <div className="typography-meta max-w-[32rem] text-center">{turnDiffError}</div>
+                    <button type="button" className="typography-ui-label text-primary hover:underline" onClick={retryTurnDiff}>
+                        {t('diffView.actions.retry')}
+                    </button>
+                </div>
+            );
+        }
+
+        if (activeDiffScope === 'turn' && (!turnDiffLoaded || pendingTurnDiffFile) && currentSessionId) {
+            return (
+                <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+                    <Icon name="loader-4" className="size-4 animate-spin" />
+                    {t('diffView.state.loadingChanges')}
+                </div>
+            );
+        }
+
         if (changedFiles.length === 0) {
             return (
                 <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
@@ -2477,13 +3169,77 @@ export const DiffView: React.FC<DiffViewProps> = ({
         return renderStackedDiffView();
     };
 
+    const showWalkthroughButton = changedFiles.length > 0 && showWalkthroughAction && (activeDiffScope !== 'pr' || Boolean(pullRequestContext));
+    const openWalkthrough = () => {
+        // Carry the scope across: opening the walkthrough
+        // while looking at staged changes should review
+        // staged changes, not whatever the panel showed last.
+        const directory = effectiveDirectory ?? '';
+        const localSource: WalkthroughTarget = {
+            source: activeDiffScope === 'commit' && selectedCommitHash ? {
+                kind: 'commit', hash: selectedCommitHash,
+            } : activeDiffScope === 'branch' && qualifiedBranchBase && currentBranch ? {
+                kind: 'branch',
+                baseRef: qualifiedBranchBase,
+                headRef: currentBranch,
+            } : {
+                kind: 'working-tree',
+                scope: activeDiffScope === 'staged' || activeDiffScope === 'working'
+                    ? activeDiffScope
+                    : 'all',
+            },
+        };
+        requestWalkthroughTarget(directory, activeDiffScope === 'pr' && selectedPr && pullRequestContext
+            ? { source: selectedPr, context: pullRequestContext }
+            : localSource);
+        if (foreign && panelDirectory) openContextPanelTab(panelDirectory, { mode: 'walkthrough', targetDirectory: rootDirectory });
+        else openContextSurface(rootDirectory ?? directory, 'walkthrough');
+    };
+
+    // A control moved into "More actions" as a menu item; a view option shows
+    // a check while it is on. Null when the row does not show that control.
+    const toolbarMenuItem = (option: keyof typeof DIFF_TOOLBAR_MENU_STEPS) => {
+        switch (option) {
+            case 'walkthrough':
+                if (!showWalkthroughButton) return null;
+                return { label: t('walkthrough.action.open'), icon: <Icon name="route" className="size-4" />, on: false, select: openWalkthrough };
+            case 'tree':
+                if (isMobileLayout) return null;
+                return {
+                    label: t('diffView.fileTree.showAsTree'),
+                    icon: <Icon name="node-tree" className="size-4" />,
+                    on: diffFileListMode === 'tree',
+                    select: () => setDiffFileListMode(diffFileListMode === 'tree' ? 'flat' : 'tree'),
+                };
+            case 'wrap':
+                return { label: t('diffView.actions.wrapLines'), icon: <Icon name="text-wrap" className="size-4" />, on: diffWrapLines, select: () => setDiffWrapLines(!diffWrapLinesStore) };
+            case 'whitespace':
+                return {
+                    label: t('diffView.actions.hideWhitespace'),
+                    icon: <Icon name="space" className="size-4" />,
+                    on: diffHideWhitespace,
+                    select: () => setDiffHideWhitespace(!diffHideWhitespace),
+                };
+            case 'layout': {
+                const sideBySide = currentLayoutForAllFiles === 'side-by-side';
+                return {
+                    label: t('diffView.layout.sideBySide'),
+                    icon: <Icon name="layout-column" className="size-4" />,
+                    on: sideBySide,
+                    select: () => handleHeaderLayoutChange(sideBySide ? 'unified' : 'side-by-side'),
+                };
+            }
+        }
+    };
+
     return (
-        <div className="flex h-full flex-col overflow-hidden bg-background">
+        <ChangeRequestReviewContext.Provider value={changeRequestReview}>
+        <div ref={diffRootRef} data-find-surface="" className="flex h-full flex-col overflow-hidden bg-background">
             <ContextPanelHeaderToolbar>
             <div ref={toolbarRef} className={cn('flex min-w-0 items-center gap-2', inPanelHeader ? 'flex-1 py-1 pe-1' : 'px-3 py-2 bg-background')}>
-                {rootIsGitRepo === false && Array.isArray(nestedRepoOptions) && nestedRepoOptions.length > 0 ? (
+                {repositoryOptions ? (
                     <NestedRepoPicker
-                        repositories={nestedRepoOptions}
+                        repositories={repositoryOptions}
                         selectedRepository={nestedGitDirectory ?? null}
                         onSelectRepository={(repository) => {
                             if (rootDirectory) selectNestedRepo(rootDirectory, repository);
@@ -2491,7 +3247,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
                         repositoryRoot={rootDirectory ?? undefined}
                     />
                 ) : null}
-                {!isMobile && (
+                {!isMobile && !foreign && (
                     activeDiffScope !== 'all' ? (
                         <ChangeScopeSelector
                             scope={activeDiffScope}
@@ -2503,7 +3259,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
                             prCount={activeDiffScope === 'pr' ? comparison.files?.length ?? null : null}
                             showCommitOption={!isVSCodeRuntime()}
                             showBranchOption={showBranchOption}
-                            changeRequestProvider={prComparison.provider}
+                            changeRequestTerm={prChangeRequestTerm}
                             onScopeChange={(scope) => {
                                 setActiveDiffScope(scope);
                                 onDiffScopeChange?.(scope);
@@ -2549,137 +3305,160 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 )}
                 {activeDiffScope === 'pr' && <>
                     <PullRequestComparisonSelector key={JSON.stringify([runtimeKey, effectiveDirectory, currentBranch])} comparison={prComparison} />
-                    {selectedPr && <Button variant="ghost" size="sm" disabled={comparison.loading}
-                        aria-label={t('session.githubIssuePicker.actions.refresh')} title={t('session.githubIssuePicker.actions.refresh')}
-                        onClick={() => void comparison.refresh()}><Icon name="refresh" className="size-4" /></Button>}
+                    {selectedPr && <Tooltip>
+                        <TooltipTrigger asChild>
+                            <span className="inline-flex flex-shrink-0">
+                                <Button variant="ghost" size="sm" disabled={comparison.loading}
+                                    aria-label={t('session.githubIssuePicker.actions.refresh')}
+                                    onClick={() => void comparison.refresh()}><Icon name="refresh" className="size-4" /></Button>
+                            </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="bottom" sideOffset={6}>{t('session.githubIssuePicker.actions.refresh')}</TooltipContent>
+                    </Tooltip>}
                 </>}
                 {changedFiles.length > 0 && (
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={handleExpandOrCollapseAll}
-                        className={cn(
-                            'diff-toolbar__expand-button h-7 flex-shrink-0 gap-1 px-1.5 text-muted-foreground hover:text-foreground',
-                            'ms-auto',
-                        )}
-                        title={expandedFiles.size > 0 ? t('diffView.actions.collapseAll') : t('diffView.actions.expandAll')}
-                    >
-                        <Icon
-                            name="expand-up-down"
-                            className="size-4"
-                        />
-                        <span className="diff-toolbar__expand-label typography-ui-label">
-                            {expandedFiles.size > 0 ? t('diffView.actions.collapseAll') : t('diffView.actions.expandAll')}
-                        </span>
-                    </Button>
+                    <Tooltip>
+                        <TooltipTrigger asChild>
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={handleExpandOrCollapseAll}
+                                className={cn(
+                                    'diff-toolbar__expand-button h-7 flex-shrink-0 gap-1 px-1.5 text-muted-foreground hover:text-foreground',
+                                    'ms-auto',
+                                )}
+                            >
+                                <Icon
+                                    name="expand-up-down"
+                                    className="size-4"
+                                />
+                                <span className="diff-toolbar__expand-label typography-ui-label">
+                                    {expandedFiles.size > 0 ? t('diffView.actions.collapseAll') : t('diffView.actions.expandAll')}
+                                </span>
+                            </Button>
+                        </TooltipTrigger>
+                        <TooltipContent side="bottom" sideOffset={6}>
+                            {expandedFiles.size > 0 ? t('contextTooltips.diff.collapseAll') : t('contextTooltips.diff.expandAll')}
+                        </TooltipContent>
+                    </Tooltip>
                 )}
+                {changeRequestReview && reviewProvider ? (
+                    <ReviewSubmitButton
+                        review={changeRequestReview}
+                        provider={reviewProvider}
+                        className="diff-toolbar__review-button"
+                        labelClassName="diff-toolbar__review-label"
+                    />
+                ) : null}
                 {changedFiles.length > 0 && showReviewAction && (
-                    <Button
-                        variant="default"
-                        size="sm"
-                        onClick={() => setReviewDialogOpen(true)}
-                        disabled={reviewFlowSubmitting}
-                        className="diff-toolbar__review-button h-7 flex-shrink-0 gap-1.5 px-2"
-                        aria-label={t('diffView.actions.reviewAria')}
-                    >
-                        {reviewFlowSubmitting ? (
-                            <Icon name="loader-4" className="size-4 animate-spin" />
-                        ) : (
-                            <Icon name="search-eye" className="size-4" />
-                        )}
-                        <span className="diff-toolbar__review-label typography-ui-label">
-                            {t('diffView.actions.review')}
-                        </span>
-                    </Button>
+                    <Tooltip>
+                        <TooltipTrigger asChild>
+                            <span className="inline-flex flex-shrink-0">
+                                <Button
+                                    variant="default"
+                                    size="sm"
+                                    onClick={() => setReviewDialogOpen(true)}
+                                    disabled={reviewFlowSubmitting}
+                                    className="diff-toolbar__review-button h-7 flex-shrink-0 gap-1.5 px-2"
+                                    aria-label={t('diffView.actions.reviewAria')}
+                                >
+                                    {reviewFlowSubmitting ? (
+                                        <Icon name="loader-4" className="size-4 animate-spin" />
+                                    ) : (
+                                        <Icon name="search-eye" className="size-4" />
+                                    )}
+                                    <span className="diff-toolbar__review-label typography-ui-label">
+                                        {t('diffView.actions.review')}
+                                    </span>
+                                </Button>
+                            </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="bottom" sideOffset={6}>{t('contextTooltips.diff.review')}</TooltipContent>
+                    </Tooltip>
                 )}
-                {changedFiles.length > 0 && showWalkthroughAction && (activeDiffScope !== 'pr' || pullRequestContext) && (
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                            // Carry the scope across: opening the walkthrough
-                            // while looking at staged changes should review
-                            // staged changes, not whatever the panel showed last.
-                            const directory = effectiveDirectory ?? '';
-                            const localSource: WalkthroughTarget = {
-                                source: activeDiffScope === 'commit' && selectedCommitHash ? {
-                                    kind: 'commit', hash: selectedCommitHash,
-                                } : activeDiffScope === 'branch' && qualifiedBranchBase && currentBranch ? {
-                                    kind: 'branch',
-                                    baseRef: qualifiedBranchBase,
-                                    headRef: currentBranch,
-                                } : {
-                                    kind: 'working-tree',
-                                    scope: activeDiffScope === 'staged' || activeDiffScope === 'working'
-                                        ? activeDiffScope
-                                        : 'all',
-                                },
-                            };
-                            requestWalkthroughTarget(directory, activeDiffScope === 'pr' && selectedPr && pullRequestContext
-                                ? { source: selectedPr, context: pullRequestContext }
-                                : localSource);
-                            openContextSurface(rootDirectory ?? directory, 'walkthrough');
-                        }}
-                        className={cn('diff-toolbar__walkthrough-button h-7 flex-shrink-0 gap-1.5 px-2', WALKTHROUGH_ACTION_CLASS)}
-                        aria-label={t('walkthrough.action.open')}
-                    >
-                        <Icon name="route" className="size-4" />
-                        <span className="diff-toolbar__walkthrough-label typography-ui-label">
-                            {t('walkthrough.action.open')}
-                        </span>
-                    </Button>
+                {showWalkthroughButton && (
+                    <Tooltip>
+                        <TooltipTrigger asChild>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={openWalkthrough}
+                                className={cn('diff-toolbar__walkthrough-button h-7 flex-shrink-0 gap-1.5 px-2', WALKTHROUGH_ACTION_CLASS)}
+                                aria-label={t('walkthrough.action.open')}
+                            >
+                                <Icon name="route" className="size-4" />
+                                <span className="diff-toolbar__walkthrough-label typography-ui-label">
+                                    {t('walkthrough.action.open')}
+                                </span>
+                            </Button>
+                        </TooltipTrigger>
+                        <TooltipContent side="bottom" sideOffset={6}>{t('contextTooltips.diff.walkthrough')}</TooltipContent>
+                    </Tooltip>
                 )}
                 {changedFiles.length > 0 && !isMobileLayout && (
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setDiffFileListMode(diffFileListMode === 'tree' ? 'flat' : 'tree')}
-                        aria-pressed={diffFileListMode === 'tree'}
-                        className={cn(
-                            'h-5 w-5 flex-shrink-0 p-0 transition-opacity',
-                            diffFileListMode === 'tree' ? 'text-foreground opacity-100' : 'text-muted-foreground opacity-60 hover:opacity-100'
-                        )}
-                        title={diffFileListMode === 'tree' ? t('diffView.fileTree.showAsList') : t('diffView.fileTree.showAsTree')}
-                    >
-                        <Icon name="node-tree" className="size-4" />
-                    </Button>
+                    <span className="diff-toolbar__tree-toggle flex flex-shrink-0">
+                        <ToolbarTooltipButton
+                            label={t('diffView.fileTree.showAsTree')}
+                            icon="node-tree"
+                            pressed={diffFileListMode === 'tree'}
+                            onClick={() => setDiffFileListMode(diffFileListMode === 'tree' ? 'flat' : 'tree')}
+                        />
+                    </span>
                 )}
                 {changedFiles.length > 0 && (
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setDiffWrapLines(!diffWrapLinesStore)}
-                        className={cn(
-                            'h-5 w-5 flex-shrink-0 p-0 transition-opacity',
-                            diffWrapLines ? 'text-foreground opacity-100' : 'text-muted-foreground opacity-60 hover:opacity-100'
-                        )}
-                        title={diffWrapLines ? t('diffView.actions.disableLineWrap') : t('diffView.actions.enableLineWrap')}
-                    >
-                        <Icon name="text-wrap" className="size-4" />
-                    </Button>
+                    <span className="diff-toolbar__wrap-toggle flex flex-shrink-0">
+                        <ToolbarTooltipButton
+                            label={t('diffView.actions.wrapLines')}
+                            icon="text-wrap"
+                            pressed={diffWrapLines}
+                            onClick={() => setDiffWrapLines(!diffWrapLinesStore)}
+                        />
+                    </span>
                 )}
                 {changedFiles.length > 0 && (
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setDiffHideWhitespace(!diffHideWhitespace)}
-                        aria-pressed={diffHideWhitespace}
-                        className={cn(
-                            'h-5 w-5 flex-shrink-0 p-0 transition-opacity',
-                            diffHideWhitespace ? 'text-foreground opacity-100' : 'text-muted-foreground opacity-60 hover:opacity-100'
-                        )}
-                        title={diffHideWhitespace ? t('diffView.whitespace.hidden') : t('diffView.whitespace.shown')}
-                        aria-label={t('diffView.actions.hideWhitespace')}
-                    >
-                        <WhitespaceToggleIcon hidden={diffHideWhitespace} className="size-4" />
-                    </Button>
+                    <span className="diff-toolbar__whitespace-toggle flex flex-shrink-0">
+                        <ToolbarTooltipButton
+                            label={t('diffView.actions.hideWhitespace')}
+                            icon="space"
+                            pressed={diffHideWhitespace}
+                            onClick={() => setDiffHideWhitespace(!diffHideWhitespace)}
+                        />
+                    </span>
                 )}
                 {currentLayoutForAllFiles && (
-                    <DiffViewToggle
-                        mode={currentLayoutForAllFiles === 'side-by-side' ? 'side-by-side' : 'unified'}
-                        onModeChange={handleHeaderLayoutChange}
-                        className="flex-shrink-0"
-                    />
+                    <span className="diff-toolbar__layout-toggle flex flex-shrink-0">
+                        <DiffViewToggle
+                            mode={currentLayoutForAllFiles === 'side-by-side' ? 'side-by-side' : 'unified'}
+                            onModeChange={handleHeaderLayoutChange}
+                        />
+                    </span>
+                )}
+                {changedFiles.length > 0 && (
+                    <DropdownMenu onOpenChange={handleToolbarMenuOpenChange}>
+                        <Tooltip>
+                            <TooltipTrigger asChild>
+                                <span className="diff-toolbar__more flex-shrink-0">
+                                    <DropdownMenuTrigger asChild>
+                                        <ToolbarButton label={t('diffView.actions.moreActions')} icon="more" />
+                                    </DropdownMenuTrigger>
+                                </span>
+                            </TooltipTrigger>
+                            <TooltipContent side="bottom" sideOffset={6}>{t('diffView.actions.moreActions')}</TooltipContent>
+                        </Tooltip>
+                        <DropdownMenuContent align="end" className="min-w-56">
+                            {toolbarMenuOptions.map((option) => {
+                                const item = toolbarMenuItem(option);
+                                if (!item) return null;
+                                return (
+                                    <DropdownMenuItem key={option} className="flex items-center gap-2" onClick={item.select}>
+                                        {item.icon}
+                                        <span className="min-w-0 truncate typography-ui-label text-foreground">{item.label}</span>
+                                        {item.on ? <Icon name="check" className="ms-auto size-4 text-foreground" /> : null}
+                                    </DropdownMenuItem>
+                                );
+                            })}
+                        </DropdownMenuContent>
+                    </DropdownMenu>
                 )}
             </div>
             </ContextPanelHeaderToolbar>
@@ -2694,5 +3473,6 @@ export const DiffView: React.FC<DiffViewProps> = ({
 
             {renderContent()}
         </div>
+        </ChangeRequestReviewContext.Provider>
     );
 };

@@ -18,10 +18,14 @@ import { runOpenCodeCliUpgrade } from '../../web/server/lib/opencode/cli-upgrade
 import { spawnManagedOpenCodeProcess } from './managed-opencode-process';
 import { readEnterprisePolicy } from '../../web/server/lib/enterprise-mode.js';
 import { isExecutable, isKnownOpenCodeDesktopAppPath, isMacOpenCodeAppBundlePath, resolveDetectedOpencodeCliPath } from './opencodeCliDiscovery';
+import { readMachineSetting } from './machine-settings';
 
 const t = vscode.l10n.t;
 
 const READY_CHECK_TIMEOUT_MS = 30000;
+// VS Code gives `deactivate` 5 seconds before the extension host exits. The
+// tree kill after this grace has to fit in what is left.
+const WINDOWS_OPENCODE_STDIN_SHUTDOWN_GRACE_MS = 3000;
 
 // Reuse a single output channel across restarts instead of creating (and
 // leaking) a new one on every waitForReady call.
@@ -250,8 +254,7 @@ function validateConfiguredOpencodeBinaryForManagedStart(): string | null {
 
   const candidates: string[] = [];
   try {
-    const config = vscode.workspace.getConfiguration('openchamber');
-    const raw = config.get<string>('opencodeBinary') || '';
+    const raw = readMachineSetting('opencodeBinary');
     if (raw.trim()) {
       candidates.push(raw.trim());
     }
@@ -294,8 +297,7 @@ function resolveOpencodeCliPath(): string | null {
 
   const configured = (() => {
     try {
-      const config = vscode.workspace.getConfiguration('openchamber');
-      return normalizeConfiguredOpencodeBinary(config.get<string>('opencodeBinary') || '');
+      return normalizeConfiguredOpencodeBinary(readMachineSetting('opencodeBinary'));
     } catch {
       return null;
     }
@@ -612,11 +614,15 @@ function spawnManagedOpenCodeServer(
 ) {
   const binary = stripWrappingQuotes(process.env.OPENCODE_BINARY || 'opencode') || 'opencode';
   assertSupportedOpenCodeBinary(binary);
-  const launch = resolveWindowsLaunchSpec(binary, ['serve', '--hostname', '127.0.0.1', '--port', String(port)]);
+  // Windows has no SIGTERM. OpenCode closes its running turns there only when
+  // the stdin lease of `serve --stdio` ends (see owned-process.ts).
+  const stdinLease = process.platform === 'win32';
+  const launch = resolveWindowsLaunchSpec(binary, ['serve', ...(stdinLease ? ['--stdio'] : []), '--hostname', '127.0.0.1', '--port', String(port)]);
   return spawnManagedOpenCodeProcess(launch.binary, launch.args, {
     cwd: workingDirectory,
     env,
     port, timeoutMs, signal, sourceBinary: binary,
+    stdinLeaseGraceMs: stdinLease ? WINDOWS_OPENCODE_STDIN_SHUTDOWN_GRACE_MS : undefined,
     appBundleHint: isMacOpenCodeAppBundlePath(binary)
       ? ' The configured binary points at the macOS desktop app bundle; OpenChamber needs the standalone opencode CLI.'
       : '',
@@ -687,8 +693,7 @@ export function createOpenCodeManager(context: vscode.ExtensionContext): OpenCod
 
   let pendingOperation: Promise<void> | null = null;
 
-  const config = vscode.workspace.getConfiguration('openchamber');
-  const configuredApiUrl = config.get<string>('apiUrl') || '';
+  const configuredApiUrl = readMachineSetting('apiUrl');
   const useConfiguredUrl = configuredApiUrl && configuredApiUrl.trim().length > 0;
 
   let configuredPort: number | null = null;
@@ -1044,9 +1049,25 @@ export function createOpenCodeManager(context: vscode.ExtensionContext): OpenCod
       // Upgrading the binary does not require a live managed server process.
       const binary = cliPath || resolveOpencodeCliPath();
       if (!binary) throw new Error('OpenCode CLI could not be found.');
-      await runOpenCodeCliUpgrade(resolveWindowsLaunchSpec(binary, []), {
+      const upgrade = () => runOpenCodeCliUpgrade(resolveWindowsLaunchSpec(binary, []), {
         cwd: serverWorkingDirectory(), env: process.env,
       });
+      // Windows cannot replace an executable that is running. npm then leaves
+      // the package without opencode.exe, and the next start fails. The server
+      // stops for the install and comes back on the new version either way.
+      if (process.platform !== 'win32' || !server) {
+        await upgrade();
+        return;
+      }
+      const revision = lifecycleRevision;
+      const restartDirectory = workingDirectory;
+      restartCount += 1;
+      await stopInternal();
+      try {
+        await upgrade();
+      } finally {
+        if (revision === lifecycleRevision) await startInternal(restartDirectory, { rotateManaged: true });
+      }
     }),
     setWorkingDirectory,
     getStatus: () => status,

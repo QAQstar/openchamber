@@ -4,6 +4,8 @@ import { Dialog as BaseDialog } from "@base-ui/react/dialog"
 import { cn } from "@/lib/utils"
 import { useI18n } from '@/lib/i18n'
 import { Icon } from "@/components/icon/Icon";
+import { PopupOverlayScrollbar } from "@/components/ui/AttachedOverlayScrollbar";
+import { DockedPanelSurfaceContext } from "@/hooks/usePageColors";
 
 let openDialogCount = 0;
 
@@ -97,8 +99,10 @@ function DialogContent({
 }: DialogContentProps) {
   const { t } = useI18n()
   const popupRef = React.useRef<HTMLDivElement | null>(null)
+  const [popup, setPopup] = React.useState<HTMLDivElement | null>(null)
   const setPopupRef = React.useCallback((node: HTMLDivElement | null) => {
     popupRef.current = node
+    setPopup(node)
     if (typeof ref === "function") ref(node)
     else if (ref) ref.current = node
   }, [ref])
@@ -115,14 +119,21 @@ function DialogContent({
   return (
     <DialogPortal>
       <DialogOverlay className="rounded-none" {...backdropProps} />
-      <div className={cn("fixed inset-0 z-50 flex items-center justify-center pointer-events-none p-4", layerClassName)}>
+      {/* In the iOS app the layer takes the keyboard into its layout and
+          a centred window rides half its travel (mobileNativeChrome), so a
+          field in it stays above the keyboard; a window held to the top
+          (the command palette) does not move. Elsewhere both do nothing. */}
+      <div data-keyboard-rider={layerClassName?.includes('items-start') ? undefined : '0.5'} className={cn("oc-keyboard-inset-surface fixed inset-0 z-50 flex items-center justify-center pointer-events-none p-4", layerClassName)}>
         <BaseDialog.Popup
           ref={setPopupRef}
           initialFocus={initialFocus ?? defaultInitialFocus}
           data-slot="dialog-content"
           data-state-slot="dialog"
           className={cn(
-            "oc-surface-elevated oc-window-corners relative pointer-events-auto outline-none bg-surface-elevated text-surface-elevated-foreground flex flex-col w-full max-w-lg max-h-full gap-4 border p-5 oc-modal-shadow overflow-y-auto pwa-dialog-content origin-center",
+            // The canvas tone, like the Settings window: in themes whose
+            // elevated surface is lighter, a dialog would otherwise read as a
+            // grey slab over the dimmed app.
+            "oc-window-corners relative pointer-events-auto outline-none bg-background flex flex-col w-full max-w-lg max-h-full gap-4 p-5 oc-modal-shadow overflow-y-auto overlay-scrollbar-target pwa-dialog-content origin-center",
             "transition-all duration-150 ease-out",
             "data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.98]",
             "data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.98]",
@@ -136,7 +147,9 @@ function DialogContent({
           )}
           {...props}
         >
-        {children}
+        {/* A dialog opened from a docked panel floats over the app, off the
+            panel's page colour. */}
+        <DockedPanelSurfaceContext.Provider value={false}>{children}</DockedPanelSurfaceContext.Provider>
         {showCloseButton && (
           <BaseDialog.Close
             data-slot="dialog-close"
@@ -147,6 +160,7 @@ function DialogContent({
           </BaseDialog.Close>
         )}
         </BaseDialog.Popup>
+        <PopupOverlayScrollbar scroller={popup} />
       </div>
     </DialogPortal>
   )

@@ -54,6 +54,11 @@ const requiredKeys = [
   'settings.extensions.toast.removeFailed',
   'settings.extensions.toast.loadFailed',
   'settings.extensions.service.permissions',
+  'settings.extensions.capability.service.providesQuota',
+  'settings.extensions.capability.service.providesQuota.credentials',
+  'settings.extensions.capability.service.providesQuota.none',
+  'settings.extensions.service.providesQuota',
+  'settings.extensions.service.providesQuota.none',
   'settings.extensions.status.needsApproval',
   'settings.extensions.status.unreadable',
   'settings.extensions.toast.installedUnreadable',
@@ -122,6 +127,8 @@ const requiredKeys = [
   'settings.extensions.toast.updateFailed',
   'settings.extensions.toast.notGit',
   'settings.extensions.toast.swapFailed',
+  'settings.extensions.browse.label',
+  'settings.extensions.browse.hint',
 ] as const;
 
 const allowEnglishLoanword = new Set([

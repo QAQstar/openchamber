@@ -14,7 +14,9 @@ import React from 'react';
 import { toast } from '@/components/ui';
 import { Icon } from '@/components/icon/Icon';
 import { DictationWaveform } from '@/components/dictation/DictationWaveform';
+import { ButtonTooltip } from '@/components/ui/action-toolbar';
 import { useDictation } from '@/hooks/useDictation';
+import { useWaitingBlink } from '@/hooks/useDurationTicker';
 import { isDictationCaptureSupported } from '@/lib/dictation/use-dictation-audio-source';
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { useI18n } from '@/lib/i18n';
@@ -73,6 +75,8 @@ export const InlineDictationButton: React.FC<InlineDictationButtonProps> = ({
     discardFailedDictation();
   }, [discardFailedDictation, error, partialTranscript, status, t]);
 
+  const recordingBlink = useWaitingBlink(status === 'recording');
+
   if (!supported || !dictationEnabled) {
     return null;
   }
@@ -93,9 +97,8 @@ export const InlineDictationButton: React.FC<InlineDictationButtonProps> = ({
         {/* The composer's recording signs: a live dot, the mic level and the
             elapsed time, so it is plain that speech is being heard. */}
         <span role="status" aria-label={t('chat.dictation.listening')} className="inline-flex min-w-0 items-center gap-1.5">
-          <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--status-error)] opacity-60" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--status-error)]" />
+          <span className="relative flex size-1.5 shrink-0" aria-hidden="true">
+            <span className={cn('relative inline-flex size-1.5 rounded-full bg-[var(--status-error)]', recordingBlink)} />
           </span>
           {downloadingModel ? (
             <span className="truncate typography-meta text-muted-foreground">{t('chat.dictation.downloadingModel')}</span>
@@ -106,38 +109,41 @@ export const InlineDictationButton: React.FC<InlineDictationButtonProps> = ({
             {`${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, '0')}`}
           </span>
         </span>
-        <button
-          type="button"
-          onClick={() => void cancelDictation()}
-          className={buttonClassName}
-          aria-label={t('chat.dictation.cancel')}
-          title={t('chat.dictation.cancel')}
-        >
-          <Icon name="close" className={iconClassName} />
-        </button>
-        <button
-          type="button"
-          onClick={() => void confirmDictation()}
-          className={cn(buttonClassName, 'text-primary hover:text-primary')}
-          aria-label={t('chat.dictation.insert')}
-          title={t('chat.dictation.insert')}
-        >
-          <Icon name="check" className={iconClassName} />
-        </button>
+        <ButtonTooltip label={t('chat.dictation.cancel')} className="shrink-0">
+          <button
+            type="button"
+            onClick={() => void cancelDictation()}
+            className={buttonClassName}
+            aria-label={t('chat.dictation.cancel')}
+          >
+            <Icon name="close" className={iconClassName} />
+          </button>
+        </ButtonTooltip>
+        <ButtonTooltip label={t('chat.dictation.insert')} className="shrink-0">
+          <button
+            type="button"
+            onClick={() => void confirmDictation()}
+            className={cn(buttonClassName, 'text-primary hover:text-primary')}
+            aria-label={t('chat.dictation.insert')}
+          >
+            <Icon name="check" className={iconClassName} />
+          </button>
+        </ButtonTooltip>
       </>
     );
   }
 
   return (
-    <button
-      type="button"
-      onClick={() => void startDictation()}
-      disabled={disabled}
-      className={buttonClassName}
-      aria-label={t('chat.dictation.start')}
-      title={t('chat.dictation.start')}
-    >
-      <Icon name="mic" className={iconClassName} />
-    </button>
+    <ButtonTooltip label={t('chat.dictation.start')} className="shrink-0">
+      <button
+        type="button"
+        onClick={() => void startDictation()}
+        disabled={disabled}
+        className={buttonClassName}
+        aria-label={t('chat.dictation.start')}
+      >
+        <Icon name="mic" className={iconClassName} />
+      </button>
+    </ButtonTooltip>
   );
 };

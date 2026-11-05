@@ -1,7 +1,7 @@
 // The host's own routes of the isolated-spaces journey, under `/api/openchamber/spaces`: a
 // namespace of the host's, never forwarded, beside `/api/openchamber/tunnel`. A request to the
-// server inside a space is `/api/spaces/<id>/...` and belongs to the dispatcher; nothing here
-// touches that shape.
+// server inside a space names a space's directory, or has the older `/api/spaces/<id>/...`
+// form, and belongs to the dispatcher; nothing here touches either.
 //
 // Every route but the switch exists only while the switch is on: `getJourney()` answers null
 // while it is off, and then the journey routes say so with 404 and `isolated_spaces_off`, the same
@@ -310,6 +310,12 @@ export function registerSpaceRoutes(app, { getJourney, getPlaces = () => [], get
 
   app.post(`${SPACES_ROUTE}/:id/start`, withJourney(async (journey, req, res) => {
     res.json(await journey.startSpace(spaceIdOf(req)));
+  }));
+
+  app.put(`${SPACES_ROUTE}/:id/task-title`, withJourney(async (journey, req, res) => {
+    const body = z.object({ title: z.string() }).safeParse(req.body);
+    if (!body.success) throw new SpaceError('invalid_request_body', 'The task title takes title, a string.');
+    res.json(await journey.setTaskTitle(spaceIdOf(req), body.data.title));
   }));
 
   app.post(`${SPACES_ROUTE}/:id/stop`, withJourney(async (journey, req, res) => {

@@ -8,12 +8,15 @@ import {
   getCustomizableShortcutActions,
   getEffectiveShortcutCombo,
   getEffectiveShortcutPrefix,
+  isShortcutAvailable,
+  isSingleChordShortcut,
   UNASSIGNED_SHORTCUT,
   type ShortcutActionId,
   type ShortcutCombo,
   type CustomizableShortcutAction,
 } from '@/lib/shortcuts';
 import { useI18n } from '@/lib/i18n';
+import { shortcutSearchItemId } from '@/lib/settings/search';
 import { getDesktopMiniChatGlobalShortcut, getDesktopQuakeMode, setDesktopMiniChatGlobalShortcut, setDesktopQuakeModeShortcut } from '@/lib/desktop';
 import { ShortcutRecordingDialog } from './ShortcutRecordingDialog';
 
@@ -49,7 +52,7 @@ export const KeyboardShortcutsSettings: React.FC = () => {
     refreshGlobalQuakeCombo();
   }, [refreshGlobalQuakeCombo]);
 
-  const actions = React.useMemo(() => getCustomizableShortcutActions(), []);
+  const actions = React.useMemo(() => getCustomizableShortcutActions().filter(isShortcutAvailable), []);
   const persist = (nextOverrides: Record<string, ShortcutCombo>) => {
     void updateDesktopSettings({ shortcutOverrides: nextOverrides });
   };
@@ -126,9 +129,9 @@ export const KeyboardShortcutsSettings: React.FC = () => {
               </Button>
             ) : undefined}
           >
-            <div className="space-y-2">
+            <div>
               {categoryActions.map((action) => (
-                <SettingsFieldRow key={action.id} label={t(action.settingsLabelKey)}>
+                <SettingsFieldRow key={action.id} label={t(action.settingsLabelKey)} settingsItem={shortcutSearchItemId(action.id)}>
                   <kbd
                     className="min-w-32 oc-tile-inset rounded-md px-2 py-1 text-center typography-meta text-foreground"
                   >
@@ -167,6 +170,7 @@ export const KeyboardShortcutsSettings: React.FC = () => {
       <ShortcutRecordingDialog
         action={editingAction}
         overrides={recorderOverrides}
+        maxChords={editingAction && isSingleChordShortcut(editingAction) ? 1 : undefined}
         onSave={save}
         onOpenChange={(open) => {
           if (!open) setEditingAction(null);

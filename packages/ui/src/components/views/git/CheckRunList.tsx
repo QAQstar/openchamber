@@ -1,6 +1,7 @@
 import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
+import { Spinner } from '@/components/ui/spinner';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible';
 import { useI18n } from '@/lib/i18n';
@@ -8,6 +9,7 @@ import type { CIRun } from '@/lib/source-control/types';
 import { cn } from '@/lib/utils';
 
 import { formatElapsedDuration, isFailedConclusion, type CheckRunExpansion } from './checkRunState';
+import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 
 
 const CheckRunDetails: React.FC<{
@@ -39,9 +41,9 @@ const CheckRunDetails: React.FC<{
         </div>
       ) : null}
       {run.output?.text ? (
-        <div className="rounded oc-tile-inset px-2 py-2 typography-micro text-muted-foreground whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
+        <ScrollableOverlay outerClassName="max-h-48 rounded oc-tile-inset" className="px-2 py-2 typography-micro text-muted-foreground whitespace-pre-wrap break-words" disableHorizontal>
           {run.output.text}
-        </div>
+        </ScrollableOverlay>
       ) : null}
 
       {annotations.length > 0 ? (
@@ -156,7 +158,7 @@ export const CheckRunList: React.FC<{
             className="flex w-full items-center gap-2 px-2.5 py-2 text-start disabled:cursor-default"
           >
             {isRunning ? (
-              <Icon name="loader-4" className="size-4 shrink-0 animate-spin text-[var(--status-warning)]" />
+              <Spinner className="size-4 shrink-0 text-[var(--status-warning)]" />
             ) : isQueued ? (
               <Icon name="time" className="size-4 shrink-0 text-muted-foreground" />
             ) : failed ? (
@@ -175,7 +177,7 @@ export const CheckRunList: React.FC<{
             ) : null}
           </button>
           {expanded && hasDetails ? (
-            <div className="min-w-0 overflow-hidden border-t border-border/40 p-2.5">
+            <div className="min-w-0 overflow-hidden border-t border-edge-muted p-2.5">
               <CheckRunDetails run={run} expansion={expansion} formatTimestamp={formatTimestamp} />
             </div>
           ) : null}
