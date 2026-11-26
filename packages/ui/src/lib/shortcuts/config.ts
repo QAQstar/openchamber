@@ -5,14 +5,8 @@ type ShortcutCategory = 'session' | 'models' | 'panels' | 'navigation' | 'applic
 type ShortcutConfig = {
   id: string;
   defaultBinding: ShortcutCombo;
-  /** The binding is a bare-modifier chord prefix (completed by another key);
-      conflict resolution compares its prefix rather than a full combo. */
   prefixStyle?: true;
-  /** The handler matches single key presses, so Settings records one chord. */
   singleChord?: true;
-  /** The desktop app menu owns the key as a native accelerator: it works from
-      every focused surface and window, and needs no renderer handler. The key
-      exists only where that menu item does; the recorder takes one chord. */
   nativeMenu?: 'all' | 'non-mac';
 } & (
   | { customizable: false }
@@ -22,13 +16,6 @@ type ShortcutConfig = {
     }
 );
 
-// Default layout, unified around three modes:
-// - Single chords for everyday actions.
-// - The mod+k leader for "open/go" actions, second key mnemonic.
-// - Held mod + digit switches header session tabs; held mod+alt + digit
-//   switches context panel surfaces (mod+shift+digit is reserved by macOS
-//   screenshots).
-// Everything else lives only in the command palette, outside this schema.
 const SHORTCUT_GROUPS = {
   session: [
     {
@@ -79,7 +66,6 @@ const SHORTCUT_GROUPS = {
         'settings.openchamber.keyboardShortcuts.action.switch_session_next.label',
     },
     {
-      // Browser-style back/forward over the sessions opened in this window.
       id: 'session_history_back',
       defaultBinding: 'mod+[',
       customizable: true,
@@ -149,6 +135,12 @@ const SHORTCUT_GROUPS = {
         'settings.openchamber.keyboardShortcuts.action.new_chat_worktree.label',
     },
     {
+      id: 'new_lead',
+      defaultBinding: 'mod+shift+alt+l',
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.new_lead.label',
+    },
+    {
       id: 'new_mini_chat',
       defaultBinding: 'mod+alt+n',
       customizable: true,
@@ -201,9 +193,6 @@ const SHORTCUT_GROUPS = {
     },
     { id: 'abort_run', defaultBinding: 'escape', customizable: false },
     {
-      // Not ctrl+b (the OpenCode TUI's key): the composer editor's macOS
-      // emacs keymap moves the caret on it, and elsewhere it is mod+b
-      // (toggle_sidebar).
       id: 'background_session_work',
       defaultBinding: 'mod+shift+b',
       customizable: true,
@@ -282,8 +271,6 @@ const SHORTCUT_GROUPS = {
     {
       id: 'switch_session_tab',
       defaultBinding: 'mod',
-      // The binding is a bare modifier acting as a chord prefix (completed by
-      // a digit); conflict resolution must compare its PREFIX, not a combo.
       prefixStyle: true,
       customizable: true,
       settingsLabelKey:
@@ -310,6 +297,76 @@ const SHORTCUT_GROUPS = {
       customizable: true,
       settingsLabelKey:
         'settings.openchamber.keyboardShortcuts.action.toggle_services_menu.label',
+    },
+    {
+      id: 'collapse_sessions_all',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey:
+        'settings.openchamber.keyboardShortcuts.action.collapse_sessions_all.label',
+    },
+    {
+      id: 'expand_sessions_all',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey:
+        'settings.openchamber.keyboardShortcuts.action.expand_sessions_all.label',
+    },
+    {
+      id: 'toggle_chats_section',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey:
+        'settings.openchamber.keyboardShortcuts.action.toggle_chats_section.label',
+    },
+    {
+      id: 'toggle_pinned_section',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey:
+        'settings.openchamber.keyboardShortcuts.action.toggle_pinned_section.label',
+    },
+    {
+      id: 'toggle_work_section',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey:
+        'settings.openchamber.keyboardShortcuts.action.toggle_work_section.label',
+    },
+    {
+      id: 'toggle_detailed_rows',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey:
+        'settings.openchamber.keyboardShortcuts.action.toggle_detailed_rows.label',
+    },
+    {
+      id: 'toggle_list_grouping',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey:
+        'settings.openchamber.keyboardShortcuts.action.toggle_list_grouping.label',
+    },
+    {
+      id: 'toggle_project_display',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey:
+        'settings.openchamber.keyboardShortcuts.action.toggle_project_display.label',
+    },
+    {
+      id: 'cycle_project_sort',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey:
+        'settings.openchamber.keyboardShortcuts.action.cycle_project_sort.label',
+    },
+    {
+      id: 'toggle_selection_mode',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey:
+        'settings.openchamber.keyboardShortcuts.action.toggle_selection_mode.label',
     },
   ],
   navigation: [
@@ -386,7 +443,6 @@ const SHORTCUT_GROUPS = {
       settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.open_help.label',
     },
     {
-      // mod+alt keeps it off the browser's own reload (mod+r, mod+shift+r).
       id: 'open_project_actions',
       defaultBinding: 'mod+alt+r',
       customizable: true,
@@ -397,6 +453,96 @@ const SHORTCUT_GROUPS = {
       defaultBinding: 'mod+k c',
       customizable: true,
       settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.cycle_theme.label',
+    },
+    {
+      id: 'toggle_reasoning_traces',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.toggle_reasoning_traces.label',
+    },
+    {
+      id: 'open_archive',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.open_archive.label',
+    },
+    {
+      id: 'open_notes',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.open_notes.label',
+    },
+    {
+      id: 'open_todos',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.open_todos.label',
+    },
+    {
+      id: 'show_context_usage',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.show_context_usage.label',
+    },
+    {
+      id: 'open_overview',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.open_overview.label',
+    },
+    {
+      id: 'show_opencode_status',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.show_opencode_status.label',
+    },
+    {
+      id: 'open_new_worktree_dialog',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.open_new_worktree_dialog.label',
+    },
+    {
+      id: 'add_project',
+      defaultBinding: 'mod+k o',
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.add_project.label',
+    },
+    {
+      id: 'reload_ui',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.reload_ui.label',
+    },
+    {
+      id: 'restart_opencode',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.restart_opencode.label',
+    },
+    {
+      id: 'pin_current_session',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.pin_current_session.label',
+    },
+    {
+      id: 'copy_current_session_id',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.copy_current_session_id.label',
+    },
+    {
+      id: 'toggle_work_current_session',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.toggle_work_current_session.label',
+    },
+    {
+      id: 'open_multi_run',
+      defaultBinding: UNASSIGNED_SHORTCUT,
+      customizable: true,
+      settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.open_multi_run.label',
     },
     {
       id: 'new_window',
@@ -448,9 +594,6 @@ const SHORTCUT_GROUPS = {
       settingsLabelKey: 'settings.openchamber.keyboardShortcuts.action.zoom_reset.label',
     },
   ],
-  // Desktop-shell capabilities: registered as OS-level global shortcuts rather
-  // than in-app keybindings, so they carry no in-app default binding. The
-  // Settings shortcut list renders only the categories above, never this one.
   desktop: [
     {
       id: 'mini_chat_global',
@@ -467,7 +610,6 @@ const SHORTCUT_GROUPS = {
   ],
 } as const satisfies Record<ShortcutCategory, readonly ShortcutConfig[]>;
 
-/** All application shortcuts, flattened in the same order used by Settings. */
 export const SHORTCUT_SCHEMA = [
   ...SHORTCUT_GROUPS.session.map((shortcut) => ({
     ...shortcut,

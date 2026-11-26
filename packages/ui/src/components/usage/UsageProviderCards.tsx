@@ -43,6 +43,11 @@ export const UsageProviderCards: React.FC<{
               {group.planLabel}
             </span>
           ) : null}
+          {group.accountLabel ? (
+            <span className="min-w-0 truncate typography-micro text-muted-foreground" title={group.accountLabel}>
+              {group.accountLabel}
+            </span>
+          ) : null}
           {group.status && group.rows.length === 0 ? (
             <span className="shrink-0 truncate typography-micro text-muted-foreground">{group.status}</span>
           ) : null}
@@ -54,11 +59,12 @@ export const UsageProviderCards: React.FC<{
               const displayPercent = displayMode === 'remaining'
                 ? row.window.remainingPercent
                 : row.window.usedPercent;
-              const metricLabel = formatQuotaWindowValueLabel(row.window, displayPercent, t);
+              const metricLabel = formatQuotaWindowValueLabel(row.window, displayPercent, t, displayMode);
               const resetLabel = formatQuotaResetLabel(
                 row.window.resetAt,
                 row.window.resetAfterFormatted ?? row.window.resetAtFormatted,
                 timeFormatPreference,
+                group.providerId,
               );
               return (
                 <div key={row.key} className="flex min-w-0 items-baseline justify-between gap-3">

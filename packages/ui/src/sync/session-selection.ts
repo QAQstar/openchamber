@@ -1,49 +1,73 @@
 import { opencodeClient } from "@/lib/opencode/client"
 import { isSameModelRef, toModelRef, type ModelRef, type Session } from "@/lib/opencode/model"
 import { markDefiniteTransportFailure } from "@/lib/relay/transport-error"
+import { isAutoModel } from "@/lib/routing/autoModel"
 import { captureRuntimeInstance } from "@/lib/runtime-switch"
+import { useSelectionStore } from "./selection-store"
+import { selectCatalogLoadedForDirectory, selectConfigAgentsForDirectory, useConfigStore } from "@/stores/useConfigStore"
 import { getAllSyncSessions, getDirectoryState } from "./sync-refs"
+
+export function isSessionModelChosen(sessionId: string, providerID: string, modelID: string): boolean {
+  if (isAutoModel(providerID, modelID)) return true
+  const pick = useSelectionStore.getState().getSessionModelPick(sessionId)
+  return pick?.providerId === providerID && pick.modelId === modelID
+}
 
 type ResolvedSendSelection = {
   model?: ModelRef
   agent?: string
 }
 
-/**
- * The model and agent a send has to switch the session to. Models use the
- * sync record, as `/compact` does. Agents are checked against a fresh server
- * record: a stale sync copy must not suppress the switch the user requested.
- *
- * OpenCode records every switch in the transcript, so a send leaves the agent
- * unset when the server already runs on the desired agent.
- */
+export type SendSelectionRequest = {
+  providerID: string
+  modelID: string
+  variant?: string | null
+  agent?: string
+  keepSessionModel?: boolean
+  keepSessionAgent?: boolean
+}
+
 export async function resolveSendSelection(
   sessionId: string,
   directory: string | undefined,
-  desired: { providerID: string; modelID: string; variant?: string | null; agent?: string },
+  desired: SendSelectionRequest,
 ): Promise<ResolvedSendSelection> {
-  let agentChanged = false
-  if (desired.agent) {
-    const isCurrentRuntime = captureRuntimeInstance()
-    let currentSession: Session
-    try {
-      currentSession = await opencodeClient.getSession(sessionId, directory)
-    } catch (error) {
-      // The prompt has not left, so a failed read needs no send confirmation.
+  const model = toModelRef({ providerID: desired.providerID, id: desired.modelID, variant: desired.variant })
+  const isCurrentRuntime = captureRuntimeInstance()
+  let serverSession: Session
+  try {
+    serverSession = await opencodeClient.getSession(sessionId, directory)
+  } catch (error) {
+    if (desired.agent) {
       if (error instanceof Error) markDefiniteTransportFailure(error)
       throw error
     }
     if (!isCurrentRuntime()) throw new Error("Message was not sent because the runtime changed.")
-    agentChanged = currentSession.agent !== desired.agent
+    return desired.keepSessionModel ? {} : { model }
   }
-  const sessions = getDirectoryState(directory)?.session ?? getAllSyncSessions()
-  const session = sessions.find((candidate) => candidate.id === sessionId)
-  // Compared in wire form: an explicit `Default` (null) switches the session
-  // off an effort once, then matches the `"default"` OpenCode records for it.
-  const model = toModelRef({ providerID: desired.providerID, id: desired.modelID, variant: desired.variant })
-  const modelChanged = !session?.model || !isSameModelRef(session.model, model)
+  if (!isCurrentRuntime()) throw new Error("Message was not sent because the runtime changed.")
+  const syncSession = getDirectoryState(directory)?.session.find((candidate) => candidate.id === sessionId)
+    ?? getAllSyncSessions().find((candidate) => candidate.id === sessionId)
+  const runsOn = (session: Session | undefined) => Boolean(session?.model && isSameModelRef(session.model, model))
+  const modelChanged = desired.keepSessionModel
+    ? !serverSession.model
+    : !runsOn(serverSession) || !runsOn(syncSession)
+  const agentChanged = Boolean(desired.agent) && serverSession.agent !== desired.agent && !(desired.keepSessionAgent && serverSession.agent)
   return {
     model: modelChanged ? model : undefined,
     agent: agentChanged ? desired.agent : undefined,
   }
+}
+
+export async function resolveCheckedSendSelection(
+  sessionId: string,
+  directory: string | undefined,
+  desired: SendSelectionRequest,
+): Promise<ResolvedSendSelection> {
+  const selection = await resolveSendSelection(sessionId, directory, desired)
+  if (selection.agent || !desired.agent || !directory || desired.keepSessionAgent) return selection
+  const config = useConfigStore.getState()
+  const listed = !selectCatalogLoadedForDirectory(config, "agents", directory)
+    || selectConfigAgentsForDirectory(config, directory).some((agent) => agent.id === desired.agent)
+  return listed ? selection : { ...selection, agent: desired.agent }
 }

@@ -8,13 +8,13 @@ import {
 } from './sidebarSections';
 
 const facts = (overrides: Partial<SidebarWorkFacts> = {}): SidebarWorkFacts => ({
-  kind: 'session', projectId: 'p1', pin: null, inWork: false, done: false, running: false, needsAnswer: false,
-  unread: false, failed: false, looksDone: false, hasPr: false, hasIssue: false, hasTrackerItem: false, hasPlan: false, hasGoal: false, lastActivityAt: 0, texts: [], scheduled: false, ...overrides,
+  kind: 'session', projectId: 'p1', folderId: null, pin: null, inWork: false, done: false, running: false, needsAnswer: false,
+  unread: false, failed: false, looksDone: false, hasPr: false, hasIssue: false, hasTrackerItem: false, hasPlan: false, hasGoal: false, lastActivityAt: 0, texts: [], lead: false, scheduled: false, ...overrides,
 });
 
 describe('sidebarSectionsSchema', () => {
   test('an empty list is the default order, and what is not a list is rejected', () => {
-    expect(sidebarSectionsSchema.parse([]).map((entry) => entry.id)).toEqual(['chats', 'pinned', 'work', 'projects']);
+    expect(sidebarSectionsSchema.parse([]).map((entry) => entry.id)).toEqual(['pages', 'chats', 'pinned', 'work', 'projects']);
     expect(sidebarSectionsSchema.safeParse('junk').success).toBe(false);
   });
 
@@ -28,11 +28,51 @@ describe('sidebarSectionsSchema', () => {
       'junk',
       { kind: 'builtin', id: 'chats' },
     ]);
-    // Pinned follows Chats, as by default, and In work follows Pinned.
-    expect(sections.map((entry) => entry.id)).toEqual(['projects', 'mine', 'chats', 'pinned', 'work']);
+    // Pages leads, Pinned follows Chats, as by default, and In work follows Pinned.
+    expect(sections.map((entry) => entry.id)).toEqual(['pages', 'projects', 'mine', 'chats', 'pinned', 'work']);
     const mine = sections.find((entry) => entry.id === 'mine');
     expect(mine).toMatchObject({ kind: 'custom', name: 'Mine', grouping: 'time', claims: false, hideWhenEmpty: true });
     expect(mine?.kind === 'custom' ? mine.filter.states : null).toEqual(['running']);
+  });
+
+  test('an order saved before Pages existed gets it first', () => {
+    const sections = sidebarSectionsSchema.parse([
+      { kind: 'builtin', id: 'chats' },
+      { kind: 'builtin', id: 'pinned' },
+      { kind: 'custom', id: 'mine', name: 'Mine' },
+      { kind: 'builtin', id: 'work' },
+      { kind: 'builtin', id: 'projects' },
+    ]);
+    expect(sections.map((entry) => entry.id)).toEqual(['pages', 'chats', 'pinned', 'mine', 'work', 'projects']);
+  });
+
+  test('an order that has Pages keeps it where the user put it', () => {
+    const sections = sidebarSectionsSchema.parse([
+      { kind: 'builtin', id: 'chats' },
+      { kind: 'builtin', id: 'pinned' },
+      { kind: 'builtin', id: 'work' },
+      { kind: 'builtin', id: 'projects' },
+      { kind: 'builtin', id: 'pages' },
+    ]);
+    expect(sections.map((entry) => entry.id)).toEqual(['chats', 'pinned', 'work', 'projects', 'pages']);
+  });
+
+  test('a section keeps the folders it asks for, and a group of projects drops them', () => {
+    const sections = sidebarSectionsSchema.parse([
+      { kind: 'custom', id: 'mine', name: 'Mine', filter: { folders: ['f1', 'f1', 7] } },
+      { kind: 'custom', id: 'clients', name: 'Clients', grouping: 'project', filter: { folders: ['f1'] } },
+    ]);
+    const mine = sections.find((entry) => entry.id === 'mine');
+    const clients = sections.find((entry) => entry.id === 'clients');
+    expect(mine?.kind === 'custom' ? mine.filter.folders : null).toEqual(['f1']);
+    expect(clients?.kind === 'custom' ? clients.filter.folders : null).toEqual([]);
+  });
+
+  test('a folder condition matches the works filed there', () => {
+    const filter = { ...EMPTY_SIDEBAR_SECTION_FILTER, folders: ['f1'] };
+    expect(matchesSidebarSectionFilter(filter, facts({ folderId: 'f1' }), 0)).toBe(true);
+    expect(matchesSidebarSectionFilter(filter, facts({ folderId: 'f2' }), 0)).toBe(false);
+    expect(matchesSidebarSectionFilter(filter, facts(), 0)).toBe(false);
   });
 
   test('a group of projects keeps only its projects', () => {
@@ -86,6 +126,16 @@ describe('matchesSidebarSectionFilter', () => {
     expect(matchesSidebarSectionFilter(filter, facts({ pin: 'release' }), now)).toBe(true);
     expect(matchesSidebarSectionFilter(filter, facts({ pin: 'pinned' }), now)).toBe(false);
     expect(matchesSidebarSectionFilter(filter, facts(), now)).toBe(false);
+  });
+
+  test('a lead is a type of its own beside what the work is', () => {
+    const lead = { ...EMPTY_SIDEBAR_SECTION_FILTER, kinds: ['lead' as const] };
+    expect(matchesSidebarSectionFilter(lead, facts({ lead: true }), now)).toBe(true);
+    expect(matchesSidebarSectionFilter(lead, facts({ kind: 'worktree', lead: true }), now)).toBe(true);
+    expect(matchesSidebarSectionFilter(lead, facts(), now)).toBe(false);
+    const parsed = sidebarSectionsSchema.parse([{ kind: 'custom', id: 'leads', name: 'Leads', filter: { kinds: ['lead'] } }])
+      .find((entry) => entry.id === 'leads');
+    expect(parsed?.kind === 'custom' ? parsed.filter.kinds : null).toEqual(['lead']);
   });
 
   test('a scheduled run is a type of its own beside what the work is', () => {

@@ -14,10 +14,7 @@ export const normalizeFilePath = (value: string | null | undefined, options?: Fi
   }
 
   const withSlashes = trimmed.replace(/\\/g, '/');
-  // A markdown href can carry a bare Windows drive reference in RFC 8089
-  // E.2.1 form (`/C:/...`); Windows would read the leading slash as part of
-  // the path (`C:\C:\...`). Drop it the same way a `file:///C:/` URL is
-  // handled. UNC (`//server/share`) and `\\?\` device paths keep their prefix.
+  // external: https://www.rfc-editor.org/rfc/rfc8089#appendix-E.2.1 Bare Windows drive references in Markdown may use /C:/; UNC and device prefixes remain intact.
   const withoutDriveSlash = /^\/[A-Za-z]:\//.test(withSlashes) ? withSlashes.slice(1) : withSlashes;
   const hadUncPrefix = withoutDriveSlash.startsWith('//');
   let normalized = withoutDriveSlash.replace(/\/+/g, '/');
@@ -44,8 +41,8 @@ const isCaseInsensitiveFilePath = (normalized: string): boolean => (
   WINDOWS_DRIVE_ABSOLUTE_PATTERN.test(normalized) || normalized.startsWith('//')
 );
 
-const toComparableFilePath = (value: string | null | undefined): string => {
-  const normalized = normalizeFilePath(value);
+const toComparableFilePath = (value: string | null | undefined, options?: FilePathOptions): string => {
+  const normalized = normalizeFilePath(value, options);
   return isCaseInsensitiveFilePath(normalized) ? normalized.toLowerCase() : normalized;
 };
 
@@ -105,20 +102,24 @@ export const toAbsoluteFilePath = (basePath: string | null | undefined, targetPa
   return joined;
 };
 
-export const isFilePathWithinDirectory = (filePath: string | null | undefined, directory: string | null | undefined): boolean => {
-  const normalizedFilePath = normalizeFilePath(filePath);
+export const isFilePathWithinDirectory = (filePath: string | null | undefined, directory: string | null | undefined, options?: FilePathOptions): boolean => {
+  const normalizedFilePath = normalizeFilePath(filePath, options);
   const normalizedDirectory = normalizeFilePath(directory);
   if (!normalizedFilePath || !normalizedDirectory) {
     return false;
   }
 
-  const comparablePath = toComparableFilePath(normalizedFilePath);
+  const comparablePath = toComparableFilePath(normalizedFilePath, options);
   const comparableDirectory = toComparableFilePath(normalizedDirectory);
-  return comparablePath === comparableDirectory || comparablePath.startsWith(`${comparableDirectory}/`);
+  if (comparableDirectory === '/' && comparablePath.startsWith('//')) {
+    return false;
+  }
+  const prefix = comparableDirectory.endsWith('/') ? comparableDirectory : `${comparableDirectory}/`;
+  return comparablePath === comparableDirectory || comparablePath.startsWith(prefix);
 };
 
-export const getRelativeFilePath = (filePath: string | null | undefined, directory: string | null | undefined): string => {
-  const normalizedFilePath = normalizeFilePath(filePath);
+export const getRelativeFilePath = (filePath: string | null | undefined, directory: string | null | undefined, options?: FilePathOptions): string => {
+  const normalizedFilePath = normalizeFilePath(filePath, options);
   const normalizedDirectory = normalizeFilePath(directory);
   if (!normalizedFilePath) {
     return '';
@@ -128,26 +129,19 @@ export const getRelativeFilePath = (filePath: string | null | undefined, directo
     return normalizedFilePath;
   }
 
-  if (toComparableFilePath(normalizedFilePath) === toComparableFilePath(normalizedDirectory)) {
+  if (toComparableFilePath(normalizedFilePath, options) === toComparableFilePath(normalizedDirectory)) {
     return '.';
   }
 
-  if (!isFilePathWithinDirectory(normalizedFilePath, normalizedDirectory)) {
+  if (!isFilePathWithinDirectory(normalizedFilePath, normalizedDirectory, options)) {
     return normalizedFilePath;
   }
 
-  return normalizedFilePath.slice(normalizedDirectory.length + 1);
+  return normalizedFilePath.slice(normalizedDirectory.endsWith('/') ? normalizedDirectory.length : normalizedDirectory.length + 1);
 };
 
 const endsWithPath = (path: string, tail: string): boolean => path === tail || path.endsWith(`/${tail}`);
 
-/**
- * Whether a path git reports names an absolute file. Git answers relative to
- * the repository's top, which can sit above `directory` (a project in a
- * subfolder of a repository), so inside `directory` the listed path has to end
- * with the file's path there: `vendor/README.md` is not the root's `README.md`.
- * A file outside `directory` can only be told by the end of its own path.
- */
 export const isSameRepoFile = (
   filePath: string | null | undefined,
   directory: string | null | undefined,
@@ -167,12 +161,6 @@ export const isSameRepoFile = (
     : endsWithPath(path, listed);
 };
 
-/**
- * The entry of a git listing that names an absolute file. Several can match,
- * since the root's `a.md` also matches a listed `docs/a.md`. The longest entry
- * the file's whole path ends with is the exact one; the shortest match stands
- * in when none does, as with a file reached through a symlink.
- */
 export const findRepoFile = (
   filePath: string | null | undefined,
   directory: string | null | undefined,
@@ -188,13 +176,6 @@ const sameParts = (a: readonly string[], b: readonly string[]): boolean => (
   a.length === b.length && a.every((part, index) => part === b[index])
 );
 
-/**
- * Folders that tell apart open files sharing a name, keyed by the given path.
- * Each path gets the shortest run of its closest folders no other same-named
- * path ends with ("docs", "ui/src"). Files with a unique name, and a file that
- * has no folders of its own (the project root), get no entry. Pass paths
- * relative to the project, or the whole absolute path becomes the folder.
- */
 export const getDisambiguatingFolders = (paths: readonly string[]): Map<string, string> => {
   const byName = new Map<string, { path: string; folders: string[] }[]>();
   for (const path of new Set(paths)) {
